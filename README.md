@@ -12,10 +12,13 @@ Aplicación para Android que registra el pago de los servicios. Los datos se gua
 
 ## Instalar
 
-1. En GitHub, abre la pestaña **Actions** y la ejecución más reciente en verde de **APK de Android**.
-2. En **Artifacts**, descarga `MisServicios-apk` y descomprime el ZIP.
-3. Abre `app-debug.apk` en el celular y autoriza la instalación desde esa fuente.
-4. Al abrir la app, permite las notificaciones.
+Con [Obtainium](https://github.com/ImranR98/Obtainium): **Agregar aplicación** y pega
+`https://github.com/msotodelavega/A_Servicios`.
+
+Sin Obtainium: descarga `MisServicios.apk` desde
+<https://github.com/msotodelavega/A_Servicios/releases/latest>.
+
+Al abrir la app, permite las notificaciones.
 
 ## Actualizaciones
 
