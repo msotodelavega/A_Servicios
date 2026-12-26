@@ -1,6 +1,7 @@
 import * as db from './db.js';
 import * as L from './logic.js';
 import * as N from './native.js';
+import { parseDocument, matchService } from './parse.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -57,6 +58,7 @@ function home() {
     </section>
     ${services.length ? '' : '<p class="empty">Aún no hay servicios.<br>Toca <b>＋ Servicio</b> para agregar el primero (luz, agua, gas, internet…).</p>'}
     ${groups.filter(([, l]) => l.length).map(([t, l]) => `<h2>${t}</h2>${l.map(card).join('')}`).join('')}
+    <label class="fab scan">📷 Leer recibo<input type="file" id="scan" accept="image/*,application/pdf" hidden></label>
     <button class="fab" data-act="new">＋ Servicio</button>`;
 }
 
@@ -206,8 +208,9 @@ function detail(s) {
     ${past.map((p) => `<button type="button" class="wide" data-act="payment" data-id="${p.id}">${L.showDate(p.date)} · ${L.money(p.amount)}</button>`).join('')}`);
 }
 
-function paymentView(p) {
+function paymentView(p, notice = '') {
   sheet(p.serviceName, `
+    ${notice ? `<p><b>${esc(notice)}</b></p><p>Revisa que los datos estén bien.</p>` : ''}
     <pre>${esc(L.paymentText(p))}</pre>
     ${fileList(p.files)}
     <button type="button" class="wide primary" data-act="sharePayment" data-id="${p.id}">Compartir (WhatsApp, correo…)</button>
@@ -230,20 +233,99 @@ function closeViewer() {
   $('#viewer').hidden = true;
 }
 
-function received(files) {
+// Lee el archivo y, si reconoce todo, lo guarda sin preguntar.
+async function received(incoming) {
   closeViewer();
-  if (!services.length) {
-    alert('Primero crea el servicio y vuelve a compartir el archivo.');
-    return serviceForm();
+  const files = incoming.map((f) => ({ name: f.name, type: f.type, blob: f.blob || f }));
+  sheet('Leyendo el recibo…', '<p>Un momento.</p>');
+  let text = '';
+  try { text = await N.readText(files); } catch (e) { console.error(e); }
+  const doc = parseDocument(text, today());
+  const s = matchService(doc, services);
+  if (s && doc.amount && doc.kind === 'receipt') return savePayment(s, doc, files);
+  if (s && doc.amount && doc.kind === 'bill' && doc.dueDate) return saveBill(s, doc, files);
+  ask(doc, files);
+}
+
+async function savePayment(s, doc, files) {
+  const date = doc.date || today();
+  const twin = payments.find((p) => p.serviceId === s.id && ((doc.ref && p.ref === doc.ref) || (!doc.ref && p.date === date && p.amount === doc.amount)));
+  if (twin) {
+    paymentView(twin);
+    return alert('Este recibo ya estaba registrado. No se guardó otra vez.');
   }
-  sheet('Archivo recibido', `
-    <p>${files.length} archivo(s): ${files.map((f) => esc(f.name)).join(', ')}</p>
-    <label>Servicio<select name="service">${options(services.map((s) => [s.id, s.name]))}</select></label>
-    <button type="button" class="wide primary" id="asBill">Es una factura por pagar</button>
-    <button type="button" class="wide" id="asPayment">Es un comprobante de pago</button>`);
-  const chosen = () => services.find((s) => s.id === $('#sheet select').value);
-  $('#asBill').onclick = () => billForm(chosen(), files);
-  $('#asPayment').onclick = () => paymentForm(chosen(), null, files);
+  // Un valor menor que la factura registrada se toma como abono.
+  const covers = !!s.nextDue && !(s.bill?.amount && doc.amount < s.bill.amount);
+  const p = { id: db.uid(), created: Date.now(), serviceId: s.id, serviceName: s.name, period: s.nextDue, covers, bill: covers ? s.bill : null,
+    amount: doc.amount, date, method: doc.method, ref: doc.ref, note: '', files: await saveFiles(files) };
+  await db.put('payments', p);
+  if (covers) await db.put('services', L.afterPayment(s));
+  await changed();
+  const state = !covers ? 'Quedó como abono.' : svc(s.id).nextDue ? `Próximo vencimiento: ${L.showDate(svc(s.id).nextDue)}.` : 'Servicio pagado.';
+  paymentView(pay(p.id), `✅ Guardado automáticamente en ${s.name}. ${state}${doc.date ? '' : ' No encontré la fecha: puse la de hoy.'}`);
+}
+
+async function saveBill(s, doc, files) {
+  const ids = await saveFiles(files);
+  await db.put('services', { ...s, nextDue: doc.dueDate, dueDay: s.dueDay || L.fromISO(doc.dueDate).getDate(), bill: { amount: doc.amount, files: [...(s.bill?.files || []), ...ids] } });
+  await changed();
+  detail(svc(s.id));
+  alert(`Factura guardada en ${s.name}: ${L.money(doc.amount)}, vence el ${L.showDate(doc.dueDate)}.`);
+}
+
+// Algo no quedó claro: se pide solo lo indispensable y se recuerda para la próxima.
+function ask(doc, files) {
+  const guess = matchService(doc, services);
+  const found = [doc.amount && `Valor: ${L.money(doc.amount)}`, doc.date && `Fecha: ${L.showDate(doc.date)}`,
+    doc.dueDate && `Vence: ${L.showDate(doc.dueDate)}`, doc.payee && `Para: ${doc.payee}`].filter(Boolean);
+  sheet('¿De qué servicio es?', `
+    <p>${found.length ? esc(found.join(' · ')) : 'No pude leer los datos del archivo.'}</p>
+    ${services.map((s) => `<button type="button" class="wide ${s === guess ? 'primary' : ''}" data-service="${s.id}">${esc(s.name)}</button>`).join('')}
+    <button type="button" class="wide" data-service="">＋ Es un servicio nuevo</button>`);
+  $('#sheet form').onclick = async (ev) => {
+    const b = ev.target.closest('[data-service]');
+    if (!b) return;
+    try {
+      if (!b.dataset.service) return newFromDoc(doc, files);
+      const s = learn(svc(b.dataset.service), doc);
+      await db.put('services', s);
+      await resolve(s, doc, files);
+    } catch (e) { fail(e); }
+  };
+}
+
+const learn = (s, doc) => (doc.payee ? { ...s, keywords: [...new Set([...(s.keywords || []), doc.payee])] } : s);
+
+async function resolve(s, doc, files) {
+  const isBill = doc.kind === 'bill';
+  if (doc.amount && !isBill) return savePayment(s, doc, files);
+  if (doc.amount && doc.dueDate) return saveBill(s, doc, files);
+  close();
+  if (isBill) return billForm({ ...s, bill: { ...s.bill, amount: doc.amount || '' } }, files);
+  paymentForm(s, null, files);
+}
+
+function newFromDoc(doc, files) {
+  const name = doc.payee ? doc.payee.replace(/\b\w/, (c) => c.toUpperCase()) : '';
+  sheet('Servicio nuevo', `
+    ${field('Nombre', 'name', name, 'required placeholder="Ej.: Energía"')}
+    ${doc.amount ? '' : field('Valor', 'amount', '', 'type="number" min="1" step="any" inputmode="decimal" required')}
+    <p>Se crea como pago mensual. Puedes cambiarlo después en «Editar servicio».</p>`);
+  const form = $('#sheet form');
+  form.insertAdjacentHTML('beforeend', '<button type="submit" class="wide primary">Guardar</button>');
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    $('[type=submit]', form).disabled = true;
+    try {
+      const d = new FormData(form);
+      const amount = doc.amount || Number(d.get('amount'));
+      const nextDue = doc.dueDate || doc.date || today();
+      const s = learn({ id: db.uid(), name: d.get('name').trim(), account: '', amount, nextDue, dueDay: L.fromISO(nextDue).getDate(), every: 1, remindDays: 3 }, doc);
+      await db.put('services', s);
+      await changed();
+      await resolve(svc(s.id), { ...doc, amount }, files);
+    } catch (e) { fail(e); }
+  };
 }
 
 /* ---------- Copia de seguridad ---------- */
@@ -325,6 +407,7 @@ document.addEventListener('change', (ev) => {
   const { id, value, files } = ev.target;
   if (id === 'month' && value) { month = value; render(); }
   if (id === 'hour') db.put('settings', { id: 'hour', value: Number(value) }).then(changed).catch(fail);
+  if (id === 'scan' && files[0]) received([files[0]]).catch(fail);
   if (id === 'restore' && files[0]) restore(files[0]).catch(fail);
 });
 

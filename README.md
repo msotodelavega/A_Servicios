@@ -7,6 +7,7 @@ Aplicación para Android que registra el pago de los servicios. Los datos se gua
 - Servicios con fecha límite, frecuencia y valor aproximado.
 - Recordatorios antes del vencimiento, el mismo día y si queda sin pagar.
 - Facturas y comprobantes en foto o PDF, también con «Compartir» desde WhatsApp, correo o galería.
+- Lectura automática de recibos y facturas en el propio celular: si reconoce el servicio y el valor, los guarda sola.
 - Historial mensual y envío de comprobantes o resúmenes.
 - Copia de seguridad y restauración.
 

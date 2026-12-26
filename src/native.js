@@ -7,6 +7,7 @@ import { Filesystem, Directory } from '@capacitor/filesystem';
 
 export const isApp = Capacitor.isNativePlatform();
 const SharedIn = registerPlugin('SharedIn');
+const Ocr = registerPlugin('Ocr');
 
 export const toBase64 = (blob) =>
   new Promise((resolve, reject) => {
@@ -17,6 +18,14 @@ export const toBase64 = (blob) =>
   });
 export const fromBase64 = (data, type) =>
   new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type });
+
+export async function readText(files) {
+  // En el navegador no hay lector; las pruebas pueden simular el texto.
+  if (!isApp) return globalThis.testOcr || '';
+  const texts = [];
+  for (const f of files) texts.push((await Ocr.read({ data: await toBase64(f.blob), type: f.type })).text);
+  return texts.join('\n');
+}
 
 export async function share(text, files = []) {
   if (isApp) {
