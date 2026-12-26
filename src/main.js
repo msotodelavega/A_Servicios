@@ -1,0 +1,344 @@
+import * as db from './db.js';
+import * as L from './logic.js';
+import * as N from './native.js';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const today = () => L.toISO(new Date());
+const FREQ = { 1: 'Mensual', 2: 'Bimestral', 3: 'Trimestral', 6: 'Semestral', 12: 'Anual', 0: 'Una sola vez' };
+const METHODS = ['Transferencia', 'PSE / en línea', 'Tarjeta', 'Efectivo', 'Débito automático', 'Otro'];
+
+let services = [], payments = [], hour = 9;
+let tab = 'home', month = today().slice(0, 7);
+
+async function load() {
+  [services, payments] = await Promise.all([db.all('services'), db.all('payments')]);
+  hour = (await db.get('settings', 'hour'))?.value ?? 9;
+}
+
+async function changed() {
+  await load();
+  render();
+  await N.schedule(L.reminders(services, new Date(), hour)).catch(fail);
+}
+
+function fail(e) {
+  console.error(e);
+  alert('No se pudo completar la acción: ' + (e?.message || e));
+}
+
+/* ---------- Pantallas ---------- */
+
+function card(s) {
+  const st = L.status(s, today());
+  return `<article class="card ${st.key}">
+    <button class="main" data-act="detail" data-id="${s.id}">
+      <strong>${esc(s.name)}</strong>
+      <span class="amount">${L.amountDue(s) ? L.money(L.amountDue(s)) : ''}</span>
+      <small>${st.text}${s.nextDue ? ' · ' + L.showDate(s.nextDue) : ''}${s.bill ? ' · 🧾 factura' : ''}</small>
+    </button>
+    ${s.nextDue ? `<button class="pay" data-act="pay" data-id="${s.id}">Pagar</button>` : ''}
+  </article>`;
+}
+
+function home() {
+  const pending = services.filter((s) => s.nextDue).sort((a, b) => a.nextDue.localeCompare(b.nextDue));
+  const groups = [
+    ['Vencidos', pending.filter((s) => L.status(s, today()).key === 'late')],
+    ['Por vencer', pending.filter((s) => L.status(s, today()).key === 'soon')],
+    ['Más adelante', pending.filter((s) => L.status(s, today()).key === 'ok')],
+    ['Terminados', services.filter((s) => !s.nextDue)],
+  ];
+  const paid = L.monthSummary(payments, today().slice(0, 7)).total;
+  const soon = [...groups[0][1], ...groups[1][1]].reduce((t, s) => t + L.amountDue(s), 0);
+  return `<section class="totals">
+      <div><small>Pagado este mes</small><b>${L.money(paid)}</b></div>
+      <div><small>Urgente por pagar</small><b>${L.money(soon)}</b></div>
+    </section>
+    ${services.length ? '' : '<p class="empty">Aún no hay servicios.<br>Toca <b>＋ Servicio</b> para agregar el primero (luz, agua, gas, internet…).</p>'}
+    ${groups.filter(([, l]) => l.length).map(([t, l]) => `<h2>${t}</h2>${l.map(card).join('')}`).join('')}
+    <button class="fab" data-act="new">＋ Servicio</button>`;
+}
+
+function history() {
+  const { list, total } = L.monthSummary(payments, month);
+  return `<label>Mes <input type="month" id="month" value="${month}"></label>
+    <section class="totals"><div><small>Total del mes</small><b>${L.money(total)}</b></div></section>
+    ${list.length ? '<button class="wide" data-act="shareMonth">Compartir resumen</button>' : '<p class="empty">No hay pagos en este mes.</p>'}
+    ${list.map((p) => `<article class="card"><button class="main" data-act="payment" data-id="${p.id}">
+      <strong>${esc(p.serviceName)}</strong><span class="amount">${L.money(p.amount)}</span>
+      <small>${L.showDate(p.date)} · ${esc(p.method)}${p.files.length ? ' · 📎 ' + p.files.length : ''}</small>
+    </button></article>`).join('')}`;
+}
+
+function settings() {
+  return `<h2>Recordatorios</h2>
+    <label>Hora de los avisos <select id="hour">${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === hour ? 'selected' : ''}>${L.pad(h)}:00</option>`).join('')}</select></label>
+    <button class="wide" data-act="allow">Activar y probar notificaciones</button>
+    <h2>Copia de seguridad</h2>
+    <p>Los datos solo están en este celular. Guarda una copia de vez en cuando (por ejemplo, envíatela por correo o súbela a Drive).</p>
+    <button class="wide" data-act="backup">Crear copia de seguridad</button>
+    <label class="wide file">Restaurar una copia<input type="file" id="restore" accept=".json,application/json"></label>`;
+}
+
+function render() {
+  $('#view').innerHTML = { home, history, settings }[tab]();
+  document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+}
+
+/* ---------- Ventanas ---------- */
+
+function sheet(title, html, onSubmit) {
+  const el = $('#sheet');
+  el.innerHTML = `<form><header><button type="button" data-act="close" aria-label="Cerrar">✕</button><h1>${esc(title)}</h1></header>${html}
+    ${onSubmit ? '<button type="submit" class="wide primary">Guardar</button>' : ''}</form>`;
+  el.hidden = false;
+  el.scrollTop = 0;
+  const form = $('form', el);
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const btn = $('[type=submit]', form);
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try { await onSubmit(new FormData(form), form); close(); await changed(); } catch (e) { btn.disabled = false; fail(e); }
+  };
+}
+const close = () => { $('#sheet').hidden = true; };
+
+const field = (label, name, value = '', attrs = '') =>
+  `<label>${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
+const options = (list, selected) =>
+  list.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(selected) ? 'selected' : ''}>${esc(t)}</option>`).join('');
+const attach = (label) => `<label>${label}<input type="file" name="files" accept="image/*,application/pdf" multiple></label>`;
+
+// Reduce las fotos grandes para no llenar el celular.
+async function shrink(file) {
+  if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return file;
+  const img = await createImageBitmap(file);
+  const k = Math.min(1, 1800 / Math.max(img.width, img.height));
+  if (k === 1 && file.size < 1e6) return file;
+  const c = Object.assign(document.createElement('canvas'), { width: img.width * k, height: img.height * k });
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85));
+}
+
+async function saveFiles(list) {
+  const ids = [];
+  for (const f of list) {
+    const source = f.blob || f;
+    if (!source.size) continue;
+    const blob = await shrink(source);
+    const name = blob === source ? f.name : f.name.replace(/\.\w+$/, '') + '.jpg';
+    const id = db.uid();
+    await db.put('files', { id, name, type: blob.type, blob });
+    ids.push(id);
+  }
+  return ids;
+}
+const getFiles = async (ids = []) => (await Promise.all(ids.map((id) => db.get('files', id)))).filter(Boolean);
+const removeFiles = (ids = []) => Promise.all(ids.map((id) => db.del('files', id)));
+const fileList = (ids = []) =>
+  ids.map((id, i) => `<button type="button" class="wide" data-act="file" data-id="${id}">📎 Ver archivo ${i + 1}</button>`).join('');
+
+function serviceForm(s = {}) {
+  sheet(s.id ? 'Editar servicio' : 'Nuevo servicio', `
+    ${field('Nombre', 'name', s.name, 'required placeholder="Ej.: Energía"')}
+    ${field('Empresa o número de cuenta', 'account', s.account)}
+    ${field('Valor aproximado', 'amount', s.amount, 'type="number" min="0" step="any" inputmode="decimal"')}
+    ${field(s.id && !s.nextDue ? 'Nueva fecha límite' : 'Próxima fecha límite', 'nextDue', s.id ? s.nextDue : today(), `type="date" ${s.id && !s.nextDue ? '' : 'required'}`)}
+    <label>Se paga<select name="every">${options([1, 2, 3, 6, 12, 0].map((k) => [k, FREQ[k]]), s.every ?? 1)}</select></label>
+    ${field('Avisarme con anticipación (días)', 'remindDays', s.remindDays ?? 3, 'type="number" min="0" max="30" required')}`,
+  async (d) => {
+    const nextDue = d.get('nextDue') || null;
+    const dueDay = !nextDue ? s.dueDay : nextDue === s.nextDue ? s.dueDay : L.fromISO(nextDue).getDate();
+    await db.put('services', { ...s, id: s.id || db.uid(), name: d.get('name').trim(), account: d.get('account').trim(),
+      amount: Number(d.get('amount')), nextDue, dueDay, every: Number(d.get('every')), remindDays: Number(d.get('remindDays')) });
+  });
+}
+
+function billForm(s, incoming = []) {
+  sheet(`Factura · ${s.name}`, `
+    ${field('Valor de la factura', 'amount', s.bill?.amount ?? '', 'type="number" min="0" step="any" inputmode="decimal"')}
+    ${field('Fecha límite', 'nextDue', s.nextDue || today(), 'type="date" required')}
+    ${incoming.length ? `<p>📎 Se adjuntarán ${incoming.length} archivo(s) recibido(s).</p>` : ''}
+    ${attach('Foto o PDF de la factura')}`,
+  async (d) => {
+    const files = [...(s.bill?.files || []), ...(await saveFiles([...incoming, ...d.getAll('files')]))];
+    const nextDue = d.get('nextDue');
+    await db.put('services', { ...s, nextDue, dueDay: s.dueDay || L.fromISO(nextDue).getDate(), bill: { amount: Number(d.get('amount')), files } });
+  });
+}
+
+function paymentForm(s, p, incoming = []) {
+  const editing = !!p;
+  p ||= { date: today(), amount: L.amountDue(s) || '', method: METHODS[0], files: [] };
+  sheet(editing ? `Editar pago · ${p.serviceName}` : `Registrar pago · ${s.name}`, `
+    ${field('Valor pagado', 'amount', p.amount, 'type="number" min="0" step="any" inputmode="decimal" required')}
+    ${field('Fecha de pago', 'date', p.date, 'type="date" required')}
+    <label>Medio de pago<select name="method">${options(METHODS.map((m) => [m, m]), p.method)}</select></label>
+    ${field('Número de comprobante', 'ref', p.ref)}
+    <label>Nota<textarea name="note" rows="2">${esc(p.note)}</textarea></label>
+    ${incoming.length ? `<p>📎 Se adjuntarán ${incoming.length} archivo(s) recibido(s).</p>` : ''}
+    ${attach('Foto o PDF del comprobante')}
+    ${!editing && s.nextDue ? `<label class="check"><input type="checkbox" name="covers" checked> Queda pagado el período que vence el ${L.showDate(s.nextDue)} (desmarca si es un abono)</label>` : ''}`,
+  async (d) => {
+    const files = [...p.files, ...(await saveFiles([...incoming, ...d.getAll('files')]))];
+    const data = { amount: Number(d.get('amount')), date: d.get('date'), method: d.get('method'), ref: d.get('ref').trim(), note: d.get('note').trim(), files };
+    if (editing) return db.put('payments', { ...p, ...data });
+    const covers = d.has('covers');
+    await db.put('payments', { ...data, id: db.uid(), created: Date.now(), serviceId: s.id, serviceName: s.name,
+      period: s.nextDue, covers, bill: covers ? s.bill : null });
+    if (covers) await db.put('services', L.afterPayment(s));
+  });
+}
+
+function detail(s) {
+  const past = payments.filter((p) => p.serviceId === s.id).sort((a, b) => b.date.localeCompare(a.date));
+  sheet(s.name, `
+    <p>${esc(s.account)}</p>
+    <p><b>${L.status(s, today()).text}</b>${s.nextDue ? ` · ${L.showDate(s.nextDue)}` : ''} · ${FREQ[s.every]}</p>
+    ${s.nextDue ? `<button type="button" class="wide primary" data-act="pay" data-id="${s.id}">Registrar pago</button>` : ''}
+    <button type="button" class="wide" data-act="bill" data-id="${s.id}">${s.bill ? 'Actualizar factura' : 'Agregar factura'}</button>
+    ${fileList(s.bill?.files)}
+    <button type="button" class="wide" data-act="edit" data-id="${s.id}">Editar servicio</button>
+    <button type="button" class="wide danger" data-act="removeService" data-id="${s.id}">Eliminar servicio</button>
+    ${past.length ? '<h2>Pagos anteriores</h2>' : ''}
+    ${past.map((p) => `<button type="button" class="wide" data-act="payment" data-id="${p.id}">${L.showDate(p.date)} · ${L.money(p.amount)}</button>`).join('')}`);
+}
+
+function paymentView(p) {
+  sheet(p.serviceName, `
+    <pre>${esc(L.paymentText(p))}</pre>
+    ${fileList(p.files)}
+    <button type="button" class="wide primary" data-act="sharePayment" data-id="${p.id}">Compartir (WhatsApp, correo…)</button>
+    <button type="button" class="wide" data-act="editPayment" data-id="${p.id}">Editar o adjuntar comprobante</button>
+    <button type="button" class="wide danger" data-act="removePayment" data-id="${p.id}">Eliminar pago</button>`);
+}
+
+async function fileView(id) {
+  const f = await db.get('files', id);
+  if (!f.type.startsWith('image/')) return N.share(f.name, [f]);
+  const v = $('#viewer');
+  v.innerHTML = `<button data-act="closeViewer">✕ Cerrar</button><button data-act="shareFile" data-id="${id}">Compartir</button><img alt="Archivo adjunto">`;
+  $('img', v).src = URL.createObjectURL(f.blob);
+  v.hidden = false;
+}
+
+function closeViewer() {
+  const img = $('#viewer img');
+  if (img) URL.revokeObjectURL(img.src);
+  $('#viewer').hidden = true;
+}
+
+function received(files) {
+  closeViewer();
+  if (!services.length) {
+    alert('Primero crea el servicio y vuelve a compartir el archivo.');
+    return serviceForm();
+  }
+  sheet('Archivo recibido', `
+    <p>${files.length} archivo(s): ${files.map((f) => esc(f.name)).join(', ')}</p>
+    <label>Servicio<select name="service">${options(services.map((s) => [s.id, s.name]))}</select></label>
+    <button type="button" class="wide primary" id="asBill">Es una factura por pagar</button>
+    <button type="button" class="wide" id="asPayment">Es un comprobante de pago</button>`);
+  const chosen = () => services.find((s) => s.id === $('#sheet select').value);
+  $('#asBill').onclick = () => billForm(chosen(), files);
+  $('#asPayment').onclick = () => paymentForm(chosen(), null, files);
+}
+
+/* ---------- Copia de seguridad ---------- */
+
+async function backup() {
+  const files = [];
+  for (const f of await db.all('files')) files.push({ id: f.id, name: f.name, type: f.type, data: await N.toBase64(f.blob) });
+  const data = { app: 'mis-servicios', version: 1, services, payments, files, settings: await db.all('settings') };
+  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+  await N.share('Copia de seguridad de Mis Servicios', [{ name: `mis-servicios-${today()}.json`, blob }]);
+}
+
+async function restore(file) {
+  const data = JSON.parse(await file.text());
+  if (data.app !== 'mis-servicios' || !Array.isArray(data.services)) throw new Error('El archivo no es una copia de Mis Servicios.');
+  if (!confirm('Se reemplazarán TODOS los datos actuales por los de la copia. ¿Continuar?')) return;
+  data.files = data.files.map((f) => ({ id: f.id, name: f.name, type: f.type, blob: N.fromBase64(f.data, f.type) }));
+  await db.replaceAll(data);
+  await changed();
+  alert('Copia restaurada.');
+}
+
+/* ---------- Acciones ---------- */
+
+const svc = (id) => services.find((s) => s.id === id);
+const pay = (id) => payments.find((p) => p.id === id);
+
+const actions = {
+  new: () => serviceForm(),
+  detail: (id) => detail(svc(id)),
+  edit: (id) => serviceForm(svc(id)),
+  pay: (id) => paymentForm(svc(id)),
+  bill: (id) => billForm(svc(id)),
+  payment: (id) => paymentView(pay(id)),
+  editPayment: (id) => paymentForm(svc(pay(id).serviceId), pay(id)),
+  file: fileView,
+  close,
+  closeViewer,
+  shareFile: async (id) => N.share('', [await db.get('files', id)]),
+  sharePayment: async (id) => N.share(L.paymentText(pay(id)), await getFiles(pay(id).files)),
+  shareMonth: () => N.share(L.summaryText(payments, month)),
+  backup,
+  allow: async () => {
+    if (!N.isApp) return alert('Las notificaciones funcionan en la aplicación instalada en el celular.');
+    if (!(await N.notificationsAllowed(true))) return alert('Permiso denegado. Actívalo en Ajustes del celular › Aplicaciones › Mis Servicios › Notificaciones.');
+    await changed();
+    await N.testNotification();
+    alert('En unos segundos debe llegarte una notificación de prueba.');
+  },
+  removeService: async (id) => {
+    if (!confirm(`¿Eliminar ${svc(id).name}? Los pagos registrados se conservan en el historial.`)) return;
+    await removeFiles(svc(id).bill?.files);
+    await db.del('services', id);
+    close();
+    await changed();
+  },
+  removePayment: async (id) => {
+    const p = pay(id);
+    if (!confirm('¿Eliminar este pago y sus archivos?')) return;
+    const s = svc(p.serviceId);
+    // Si fue el último período pagado, el servicio vuelve a quedar pendiente.
+    const reopen = p.covers && s && !payments.some((o) => o.serviceId === s.id && o.covers && o.created > p.created);
+    if (reopen) await db.put('services', { ...s, nextDue: p.period, bill: p.bill });
+    await removeFiles([...p.files, ...(reopen ? [] : p.bill?.files || [])]);
+    await db.del('payments', id);
+    close();
+    await changed();
+  },
+};
+
+document.addEventListener('click', (ev) => {
+  const t = ev.target.closest('[data-tab]');
+  if (t) { tab = t.dataset.tab; return render(); }
+  const b = ev.target.closest('[data-act]');
+  if (b) Promise.resolve(actions[b.dataset.act](b.dataset.id)).catch(fail);
+});
+
+document.addEventListener('change', (ev) => {
+  const { id, value, files } = ev.target;
+  if (id === 'month' && value) { month = value; render(); }
+  if (id === 'hour') db.put('settings', { id: 'hour', value: Number(value) }).then(changed).catch(fail);
+  if (id === 'restore' && files[0]) restore(files[0]).catch(fail);
+});
+
+changed().then(async () => {
+  N.listen({
+    onShared: received,
+    onResume: () => changed().catch(fail),
+    onBack: () => {
+      if (!$('#viewer').hidden) { closeViewer(); return true; }
+      if (!$('#sheet').hidden) { close(); return true; }
+      if (tab !== 'home') { tab = 'home'; render(); return true; }
+      return false;
+    },
+  });
+  await N.notificationsAllowed(true);
+  await N.schedule(L.reminders(services, new Date(), hour));
+}).catch(fail);
