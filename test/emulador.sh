@@ -10,7 +10,8 @@ screen() {
 # Espera hasta que aparezca un texto y lo toca. Con "largo", lo mantiene presionado.
 tap() {
   for _ in $(seq 1 15); do
-    B=$(dump | grep -E "(text|content-desc)=\"([^\"]* )?$1\"" | head -1 | grep -oE 'bounds="[^"]+"' | grep -oE '[0-9]+' | tr '\n' ' ')
+    if [ "$2" = texto ]; then patron="text=\"$1\""; else patron="(text|content-desc)=\"([^\"]* )?$1\""; fi
+    B=$(dump | grep -E "$patron" | head -1 | grep -oE 'bounds="[^"]+"' | grep -oE '[0-9]+' | tr '\n' ' ')
     if [ -n "$B" ]; then
       read -r x1 y1 x2 y2 <<<"$B"
       x=$(((x1 + x2) / 2)); y=$(((y1 + y2) / 2))
@@ -34,6 +35,7 @@ adb logcat -c
 adb shell am start -W -a android.intent.action.VIEW_DOWNLOADS
 tap "recibo.png" largo
 tap "Share"
+adb shell input swipe 500 1700 500 300 300; sleep 3   # despliega la lista de aplicaciones
 tap "Mis Servicios"
 sleep 25; screen "compartido desde Archivos"
 
@@ -42,7 +44,7 @@ adb shell am force-stop $APP
 adb shell am start -W -n $APP/.MainActivity
 tap "Leer recibo"
 screen "selector de archivos"
-tap "recibo.png"
+tap "recibo.png" texto
 sleep 25; screen "despues de elegir la imagen"
 
 echo "===== REGISTRO"
