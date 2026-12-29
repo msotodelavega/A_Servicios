@@ -1,7 +1,7 @@
 name: Prueba en Android virtual
 on:
   push:
-    paths: ['test/emulador.sh', '.github/workflows/prueba-emulador.yml', 'src/**', 'android/**']
+    paths: ['test/emulador.sh', '.github/workflows/prueba-emulador.yml', 'src/**', 'android/**', 'package.json']
   workflow_dispatch:
 permissions:
   contents: read
