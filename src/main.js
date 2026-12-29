@@ -58,7 +58,7 @@ function home() {
     </section>
     ${services.length ? '' : '<p class="empty">Aún no hay servicios.<br>Toca <b>＋ Servicio</b> para agregar el primero (luz, agua, gas, internet…).</p>'}
     ${groups.filter(([, l]) => l.length).map(([t, l]) => `<h2>${t}</h2>${l.map(card).join('')}`).join('')}
-    <label class="fab scan">📷 Leer recibo<input type="file" id="scan" accept="image/*,application/pdf" hidden></label>
+    <label class="fab scan" for="scan">📷 Leer recibo</label>
     <button class="fab" data-act="new">＋ Servicio</button>`;
 }
 
@@ -81,7 +81,7 @@ function settings() {
     <h2>Copia de seguridad</h2>
     <p>Los datos solo están en este celular. Guarda una copia de vez en cuando (por ejemplo, envíatela por correo o súbela a Drive).</p>
     <button class="wide" data-act="backup">Crear copia de seguridad</button>
-    <label class="wide file">Restaurar una copia<input type="file" id="restore" accept=".json,application/json"></label>`;
+    <label class="wide file" for="restore">Restaurar una copia</label>`;
 }
 
 function render() {
@@ -416,6 +416,8 @@ document.addEventListener('change', (ev) => {
   if (id === 'hour') db.put('settings', { id: 'hour', value: Number(value) }).then(changed).catch(fail);
   if (id === 'scan' && files[0]) received([files[0]]).catch(fail);
   if (id === 'restore' && files[0]) restore(files[0]).catch(fail);
+  // Permite volver a elegir el mismo archivo.
+  if (id === 'scan' || id === 'restore') ev.target.value = '';
 });
 
 changed().then(async () => {

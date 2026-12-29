@@ -14,6 +14,9 @@
     <button data-tab="history">📒<span>Historial</span></button>
     <button data-tab="settings">⚙️<span>Ajustes</span></button>
   </nav>
+  <!-- Fuera de #view: si la pantalla se redibuja mientras está abierto el selector, no se pierde el archivo. -->
+  <input type="file" id="scan" accept="image/*,application/pdf" hidden>
+  <input type="file" id="restore" accept=".json,application/json" hidden>
   <div id="sheet" hidden></div>
   <div id="viewer" hidden></div>
   <script src="app.js"></script>

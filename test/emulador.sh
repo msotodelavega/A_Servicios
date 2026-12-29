@@ -31,15 +31,7 @@ adb shell content call --uri content://media --method scan_volume --arg external
 sleep 8
 adb logcat -c
 
-# 1. Compartir desde la aplicación de Archivos.
-adb shell am start -W -a android.intent.action.VIEW_DOWNLOADS
-tap "recibo.png" largo
-tap "Share"
-adb shell input swipe 500 1700 500 300 300; sleep 3   # despliega la lista de aplicaciones
-tap "Mis Servicios"
-sleep 25; screen "compartido desde Archivos"
-
-# 2. Botón "Leer recibo" dentro de la aplicación.
+# Botón "Leer recibo" dentro de la aplicación.
 adb shell am force-stop $APP
 adb shell am start -W -n $APP/.MainActivity
 tap "Leer recibo"
@@ -47,5 +39,7 @@ screen "selector de archivos"
 tap "recibo.png" texto
 sleep 25; screen "despues de elegir la imagen"
 
+echo "===== APLICACIONES QUE RECIBEN IMÁGENES"
+adb shell cmd package query-activities --brief -a android.intent.action.SEND -t image/png | grep /
 echo "===== REGISTRO"
-adb logcat -d -b main,system,crash | grep -E 'SharedIn|FATAL|Fatal signal|Capacitor/Console.*(leido|E )|pluginId: Ocr' | cut -c1-300 | grep -vE 'SharedIn: +at' | tail -40
+adb logcat -d -b main,system,crash | grep -E 'SharedIn|FATAL|Fatal signal|Capacitor/Console.*(leido|E )|pluginId: Ocr' | cut -c1-200 | grep -vE 'SharedIn: +at' | tail -40
