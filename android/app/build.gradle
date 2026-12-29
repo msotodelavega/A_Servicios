@@ -18,6 +18,16 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // Llave fija incluida en el proyecto para que cada versión actualice la anterior.
+    // Es pública: sirve para uso personal, no para publicar en Google Play.
+    signingConfigs {
+        debug {
+            storeFile file("firma.keystore")
+            storePassword "android"
+            keyAlias "androiddebugkey"
+            keyPassword "android"
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false

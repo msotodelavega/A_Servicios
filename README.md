@@ -23,16 +23,9 @@ Al abrir la app, permite las notificaciones.
 
 ## Actualizaciones
 
-Sin una llave de firma fija, cada compilación queda firmada de forma distinta y Android no permite
-instalarla encima de la anterior: hay que crear una copia de seguridad, desinstalar, instalar y restaurar.
-Para evitarlo, genera una llave una sola vez y guárdala en base64 como secreto del repositorio
-`ANDROID_DEBUG_KEYSTORE_B64` (Settings › Secrets and variables › Actions):
-
-    keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \
-      -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Mis Servicios"
-    base64 -w0 debug.keystore
-
-No subas el archivo de la llave al repositorio.
+Todas las versiones se firman con `android/app/firma.keystore`, así que cada una se instala encima
+de la anterior sin borrar los datos. La llave es pública porque el repositorio lo es: instala la app
+solo desde las versiones de este repositorio.
 
 ## Desarrollo
 
