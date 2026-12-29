@@ -85,7 +85,7 @@ function findRef(lines) {
 
 // A quién se le pagó; sirve para reconocer el mismo servicio la próxima vez.
 function findPayee(lines) {
-  const label = /^(?:para|destino|convenio|empresa|comercio|pagaste a|enviaste a|producto destino|nombre del (?:comercio|convenio))\b\s*:?\s*/;
+  const label = /^(?:pago en|para|destino|convenio|empresa|comercio|pagaste a|enviaste a|producto destino|nombre del (?:comercio|convenio))\b\s*:?\s*/;
   for (let i = 0; i < lines.length; i++) {
     if (!label.test(lines[i])) continue;
     const value = lines[i].replace(label, '') || lines[i + 1] || '';
@@ -102,7 +102,7 @@ export function parseDocument(text, today) {
   const dueDate = findDate(lines, DUE);
   const paid = findDate(lines, /fecha( y hora)?( de)?( la)? ?(pago|transaccion|transferencia|operacion)?/) || lines.map(dateIn).find(Boolean) || '';
   const method = /\bpse\b/.test(all) ? 'PSE / en línea' : /tarjeta (de )?(credito|debito)/.test(all) ? 'Tarjeta'
-    : /nequi|daviplata|bancolombia|davivienda|bbva|transfer|enviaste|transferiste|bre-?b/.test(all) ? 'Transferencia' : 'Otro';
+    : /nequi|de donde salio la plata|daviplata|bancolombia|davivienda|bbva|transfer|enviaste|transferiste|bre-?b/.test(all) ? 'Transferencia' : 'Otro';
   return { kind, amount: findAmount(lines), date: paid && paid <= today ? paid : '', dueDate, ref: findRef(lines), payee: findPayee(lines), method, text: all };
 }
 

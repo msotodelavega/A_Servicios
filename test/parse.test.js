@@ -45,3 +45,19 @@ test('reconoce el servicio por número de cuenta, nombre o empresa; si hay empat
   assert.equal(match('pago exitoso'), undefined);
   assert.equal(match('pago exitoso claro', [{ name: 'Internet' }, { name: 'Celular' }]), undefined);
 });
+
+test('comprobante de billetera con "Pago en" y fecha larga', () => {
+  const d = parseDocument(`Pago realizado
+Pago en
+Aguas De Ejemplo
+¿Cuánto?
+$ 123.456,00
+Fecha
+25 de diciembre de 2026 a las 12:00 p. m.
+Referencia
+M01234567
+¿De dónde salió la plata?
+Disponible`, '2026-12-29');
+  assert.deepEqual([d.kind, d.amount, d.date, d.ref, d.payee, d.method], ['receipt', 123456, '2026-12-25', 'M01234567', 'aguas de ejemplo', 'Transferencia']);
+  assert.equal(matchService(d, [{ name: 'Agua' }, { name: 'Luz' }])?.name, 'Agua');
+});
