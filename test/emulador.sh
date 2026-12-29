@@ -7,6 +7,7 @@ screen() {
   echo "===== PANTALLA: $1"
   adb shell cat /sdcard/ui.xml | grep -oE '(text|content-desc)="[^"]+"' | cut -d'"' -f2
 }
+adb root; sleep 5; adb wait-for-device   # permite prestar la imagen como lo hace la galería
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb push test/recibo-ejemplo.png /sdcard/Pictures/recibo.png
 adb shell content call --uri content://media --method scan_volume --arg external_primary
@@ -31,13 +32,19 @@ share; screen "compartir con la app ya abierta"
 # Botón "Leer recibo": elegir la imagen desde el selector de archivos.
 tap() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null
-  B=$(adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep -E "(text|content-desc)=\"[^\"]*($1)" | head -1 | grep -oE 'bounds="[^"]+"' | grep -oE '[0-9]+' | tr '\n' ' ')
+  B=$(adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep -E "(text|content-desc)=\"($1|[^\"]*($1))" | head -1 | grep -oE 'bounds="[^"]+"' | grep -oE '[0-9]+' | tr '\n' ' ')
   set -- $B
   [ -n "$4" ] && adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )) && sleep 6
+}
+tap_exact() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null
+  B=$(adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep -F "text=\"$1\"" | head -1 | grep -oE 'bounds="[^"]+"' | grep -oE '[0-9]+' | tr '\n' ' ')
+  set -- $B
+  [ -n "$4" ] && adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )) && sleep 25
 }
 adb shell am force-stop $APP
 adb shell am start -W -n $APP/.MainActivity; sleep 10
 tap "Leer recibo"; screen "selector de archivos"
-tap "recibo|Photo taken"; sleep 20; screen "despues de elegir la imagen"
+tap_exact recibo.png; screen "despues de elegir la imagen"; sleep 25; screen "despues de elegir la imagen"
 echo "===== REGISTRO"
 adb logcat -d -b main,system,crash | grep -E 'SharedIn|AndroidRuntime: (FATAL|java|\s+at)|FATAL|Fatal signal|DEBUG +:|misservicios.*(died|crash|kill|ANR)|Killing|Force finishing|ANR in|leido|Msg: No |Capacitor/Console.*E ' | grep -vE 'uiautomator|Line 339' | cut -c1-300 | tail -150
