@@ -38,7 +38,7 @@ public class OcrPlugin extends Plugin {
         TextRecognizer recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
         try {
             byte[] bytes = Base64.decode(data, Base64.DEFAULT);
-            List<Bitmap> pages = "application/pdf".equals(type) ? renderPdf(bytes) : new ArrayList<>();
+            List<Bitmap> pages = "application/pdf".equals(type) || (bytes.length > 4 && bytes[0] == '%' && bytes[1] == 'P') ? renderPdf(bytes) : new ArrayList<>();
             if (pages.isEmpty()) {
                 Bitmap image = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                 if (image == null) throw new IllegalArgumentException("No es una imagen válida");

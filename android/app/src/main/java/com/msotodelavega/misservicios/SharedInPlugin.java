@@ -8,7 +8,6 @@ import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.util.Log;
-import android.widget.Toast;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -17,6 +16,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -43,35 +43,44 @@ public class SharedInPlugin extends Plugin {
             ArrayList<Uri> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
             if (list != null) uris.addAll(list);
         }
-        Log.i("SharedIn", "action=" + intent.getAction() + " archivos=" + uris.size());
         for (Uri uri : uris) {
             // Solo contenido de otras aplicaciones; nunca rutas de archivos internos.
-            if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) continue;
-            try {
-                JSObject file = read(context.getContentResolver(), uri);
-                Log.i("SharedIn", "tipo=" + context.getContentResolver().getType(uri) + " leido=" + (file != null));
-                if (file != null) {
-                    synchronized (pending) {
-                        pending.add(file);
-                    }
-                } else {
-                    Toast.makeText(context, "Solo se admiten fotos o PDF de máximo 15 MB", Toast.LENGTH_LONG).show();
+            String problem = null;
+            if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+                problem = "La aplicación de origen no permitió leer el archivo.";
+            } else {
+                try {
+                    JSObject file = read(context.getContentResolver(), uri);
+                    if (file == null) problem = "Solo se admiten fotos o PDF de máximo 15 MB.";
+                    else add(file);
+                } catch (Exception e) {
+                    Log.e("SharedIn", "No se pudo leer el archivo", e);
+                    problem = "No se pudo leer el archivo compartido (" + e.getClass().getSimpleName() + ").";
                 }
-            } catch (Exception e) {
-                Log.e("SharedIn", "No se pudo leer el archivo", e);
-                Toast.makeText(context, "No se pudo leer el archivo compartido", Toast.LENGTH_LONG).show();
+            }
+            // Los problemas también llegan a la aplicación, para mostrarlos en pantalla.
+            if (problem != null) {
+                Log.w("SharedIn", problem);
+                JSObject error = new JSObject();
+                error.put("error", problem);
+                add(error);
             }
         }
-        if (!uris.isEmpty() && instance != null) instance.notifyListeners("shared", new JSObject(), true);
+        if (uris.isEmpty() && (Intent.ACTION_SEND.equals(intent.getAction()) || Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction()))) {
+            JSObject error = new JSObject();
+            error.put("error", "La aplicación de origen no envió ninguna imagen ni PDF.");
+            add(error);
+        }
+        if (instance != null) instance.notifyListeners("shared", new JSObject(), true);
+    }
+
+    private static void add(JSObject item) {
+        synchronized (pending) {
+            pending.add(item);
+        }
     }
 
     private static JSObject read(ContentResolver resolver, Uri uri) throws Exception {
-        String type = resolver.getType(uri);
-        if (type == null || !(type.startsWith("image/") || type.equals("application/pdf"))) return null;
-        String name = type.equals("application/pdf") ? "factura.pdf" : "imagen.jpg";
-        try (Cursor c = resolver.query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
-            if (c != null && c.moveToFirst() && c.getString(0) != null) name = c.getString(0);
-        }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (InputStream in = resolver.openInputStream(uri)) {
             byte[] buffer = new byte[65536];
@@ -81,11 +90,32 @@ public class SharedInPlugin extends Plugin {
                 if (out.size() > MAX_BYTES) return null;
             }
         }
+        byte[] bytes = out.toByteArray();
+        // El tipo se deduce del contenido: algunas aplicaciones no lo informan.
+        String type = sniff(bytes);
+        if (type == null) return null;
+        String name = type.equals("application/pdf") ? "factura.pdf" : "imagen." + type.substring(6).replace("jpeg", "jpg");
+        try (Cursor c = resolver.query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) name = c.getString(0);
+        } catch (Exception e) {
+            Log.w("SharedIn", "Sin nombre de archivo", e);
+        }
         JSObject file = new JSObject();
         file.put("name", name);
         file.put("type", type);
-        file.put("data", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP));
+        file.put("data", Base64.encodeToString(bytes, Base64.NO_WRAP));
         return file;
+    }
+
+    private static String sniff(byte[] b) {
+        if (b.length < 12) return null;
+        String head = new String(b, 0, 12, StandardCharsets.ISO_8859_1);
+        if (head.startsWith("%PDF")) return "application/pdf";
+        if (head.startsWith("\u0089PNG")) return "image/png";
+        if (head.startsWith("\u00ff\u00d8\u00ff")) return "image/jpeg";
+        if (head.startsWith("RIFF") && head.endsWith("WEBP")) return "image/webp";
+        if (head.substring(4, 8).equals("ftyp")) return "image/heic";
+        return null;
     }
 
     @PluginMethod

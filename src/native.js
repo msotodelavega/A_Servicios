@@ -83,8 +83,12 @@ export function listen({ onShared, onBack, onResume }) {
   App.addListener('resume', onResume);
   const pull = async () => {
     const { files } = await SharedIn.getPending();
-    if (files.length) onShared(files.map((f) => ({ name: f.name, type: f.type, blob: fromBase64(f.data, f.type) })));
+    const problem = files.find((f) => f.error);
+    if (problem) alert(problem.error);
+    const ok = files.filter((f) => !f.error);
+    if (ok.length) onShared(ok.map((f) => ({ name: f.name, type: f.type, blob: fromBase64(f.data, f.type) })));
   };
-  SharedIn.addListener('shared', pull);
-  pull();
+  const safePull = () => pull().catch((e) => alert('No se pudo recibir el archivo: ' + (e?.message || e)));
+  SharedIn.addListener('shared', safePull);
+  safePull();
 }

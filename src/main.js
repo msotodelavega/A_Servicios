@@ -77,6 +77,7 @@ function settings() {
   return `<h2>Recordatorios</h2>
     <label>Hora de los avisos <select id="hour">${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === hour ? 'selected' : ''}>${L.pad(h)}:00</option>`).join('')}</select></label>
     <button class="wide" data-act="allow">Activar y probar notificaciones</button>
+    <p>Versión ${esc(__VERSION__)}</p>
     <h2>Copia de seguridad</h2>
     <p>Los datos solo están en este celular. Guarda una copia de vez en cuando (por ejemplo, envíatela por correo o súbela a Drive).</p>
     <button class="wide" data-act="backup">Crear copia de seguridad</button>
@@ -239,9 +240,15 @@ async function received(incoming) {
   const files = incoming.map((f) => ({ name: f.name, type: f.type, blob: f.blob || f }));
   sheet('Leyendo el recibo…', '<p>Un momento.</p>');
   let text = '';
-  try { text = await N.readText(files); } catch (e) { console.error(e); }
+  try {
+    text = await N.readText(files);
+  } catch (e) {
+    console.error(e);
+    alert('No se pudo leer el texto del recibo: ' + (e?.message || e));
+  }
   const doc = parseDocument(text, today());
   const s = matchService(doc, services);
+  console.log('leido', JSON.stringify({ kind: doc.kind, amount: doc.amount, date: doc.date }));
   if (s && doc.amount && doc.kind === 'receipt') return savePayment(s, doc, files);
   if (s && doc.amount && doc.kind === 'bill' && doc.dueDate) return saveBill(s, doc, files);
   ask(doc, files);
