@@ -18,10 +18,15 @@ adb logcat -c
 share() {
   adb shell am start -W -a android.intent.action.SEND -t image/png --grant-read-uri-permission \
     --eu android.intent.extra.STREAM content://media/external/images/media/$ID -n $APP/.MainActivity
-  sleep 15
+  sleep 25
+  echo "PID: $(adb shell pidof $APP)"
+  adb shell dumpsys activity activities | grep -E 'ResumedActivity' | head -3
 }
+adb shell am start -W -n $APP/.MainActivity; sleep 15; screen "abrir la app"
+echo "PID: $(adb shell pidof $APP)"
+adb shell am force-stop $APP
 share; screen "compartir con la app cerrada"
 adb shell input keyevent KEYCODE_HOME; sleep 3
 share; screen "compartir con la app ya abierta"
 echo "===== REGISTRO"
-adb logcat -d | grep -E 'Capacitor|SharedIn|AndroidRuntime|chromium|mlkit|MLKit' | grep -v 'CapacitorCookies' | cut -c1-400 | tail -80
+adb logcat -d -b main,system,crash | grep -E 'SharedIn|AndroidRuntime: (FATAL|java|\s+at)|FATAL|Fatal signal|DEBUG +:|misservicios.*(died|crash|kill|ANR)|Killing|Force finishing|ANR in|To native|Capacitor/Console' | grep -vE 'uiautomator|Line 339' | cut -c1-300 | tail -150

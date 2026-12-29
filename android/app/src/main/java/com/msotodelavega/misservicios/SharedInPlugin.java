@@ -43,11 +43,13 @@ public class SharedInPlugin extends Plugin {
             ArrayList<Uri> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
             if (list != null) uris.addAll(list);
         }
+        Log.i("SharedIn", "action=" + intent.getAction() + " archivos=" + uris.size());
         for (Uri uri : uris) {
             // Solo contenido de otras aplicaciones; nunca rutas de archivos internos.
             if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) continue;
             try {
                 JSObject file = read(context.getContentResolver(), uri);
+                Log.i("SharedIn", "tipo=" + context.getContentResolver().getType(uri) + " leido=" + (file != null));
                 if (file != null) {
                     synchronized (pending) {
                         pending.add(file);
