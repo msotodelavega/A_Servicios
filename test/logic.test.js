@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addMonths, status, afterPayment, reminders, monthSummary, fromISO } from '../src/logic.js';
+import { addMonths, status, afterPayment, reminders, monthSummary, monthBoard, fromISO } from '../src/logic.js';
 
 test('el día 31 se ajusta a fin de mes y luego se recupera', () => {
   assert.equal(addMonths('2027-01-31', 1, 31), '2027-02-28');
@@ -30,4 +30,17 @@ test('solo se programan avisos futuros, con identificadores únicos', () => {
 test('resumen mensual', () => {
   const p = [{ date: '2026-12-02', amount: 10 }, { date: '2026-12-20', amount: '5' }, { date: '2026-11-30', amount: 99 }];
   assert.equal(monthSummary(p, '2026-12').total, 15);
+});
+
+test('tablero del mes: pendiente, pagado y próximos', () => {
+  const s = (id, nextDue) => ({ id, nextDue, amount: 10, remindDays: 3 });
+  const b = monthBoard(
+    [s('atrasado', '2026-11-20'), s('del mes', '2026-12-31'), s('por vencer', '2027-01-02'), s('después', '2027-01-25')],
+    [{ date: '2026-12-05', amount: 7, covers: true, period: '2026-12-05' }, { date: '2026-11-28', amount: 3, covers: true, period: '2026-12-01' },
+      { date: '2026-11-02', amount: 99, covers: true, period: '2026-11-02' }],
+    '2026-12-30',
+  );
+  assert.deepEqual(b.pending.map((x) => x.id), ['atrasado', 'del mes', 'por vencer']);
+  assert.deepEqual(b.later.map((x) => x.id), ['después']);
+  assert.deepEqual([b.pendingTotal, b.paid.length, b.paidTotal], [30, 2, 10]);
 });

@@ -66,8 +66,26 @@ export function reminders(services, now, hour = 9, limit = 400) {
   return out.sort((a, b) => a.at - b.at).slice(0, limit).map((r, i) => ({ ...r, id: i + 1 }));
 }
 
+// Lo del mes: qué falta (incluye atrasados y lo que ya está por vencer), qué se pagó y qué viene después.
+export function monthBoard(services, payments, today) {
+  const month = today.slice(0, 7);
+  const active = services.filter((s) => s.nextDue).sort((a, b) => a.nextDue.localeCompare(b.nextDue));
+  const isPending = (s) => s.nextDue.slice(0, 7) <= month || status(s, today).key !== 'ok';
+  const paid = payments
+    .filter((p) => p.date.startsWith(month) || (p.covers && p.period?.startsWith(month)))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const pending = active.filter(isPending);
+  return {
+    pending,
+    paid,
+    later: active.filter((s) => !isPending(s)),
+    pendingTotal: pending.reduce((t, s) => t + amountDue(s), 0),
+    paidTotal: paid.reduce((t, p) => t + Number(p.amount || 0), 0),
+  };
+}
+
 export const showDate = (iso) => (iso ? iso.split('-').reverse().join('/') : '');
-export const money = (n) => '$ ' + Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
+export const money = (n) => '$ ' + Number(n || 0).toLocaleString('es-CO', { maximumFractionDigits: 2 });
 
 export function monthSummary(payments, month) {
   const list = payments.filter((p) => p.date.startsWith(month)).sort((a, b) => a.date.localeCompare(b.date));

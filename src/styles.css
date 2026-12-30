@@ -24,6 +24,8 @@ nav { position:fixed; bottom:0; left:0; right:0; display:flex; background:var(--
 nav button { flex:1; border:0; border-radius:0; background:none; color:var(--muted); padding:8px; }
 nav span { display:block; font-size:12px; } nav .on { color:var(--brand); font-weight:700; }
 .fab.scan { left:16px; right:auto; margin:0; font-size:16px; cursor:pointer; }
+.month { font-size:20px; margin:4px; }
+.month::first-letter { text-transform:uppercase; }
 .empty { text-align:center; color:var(--muted); margin:48px 16px; }
 .wide { display:block; width:100%; margin:8px 0; text-align:center; }
 .danger { color:var(--late); }

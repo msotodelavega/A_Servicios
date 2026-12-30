@@ -42,22 +42,29 @@ function card(s) {
   </article>`;
 }
 
+function paidCard(p) {
+  return `<article class="card ok"><button class="main" data-act="payment" data-id="${p.id}">
+    <strong>✅ ${esc(p.serviceName)}</strong><span class="amount">${L.money(p.amount)}</span>
+    <small>${p.covers ? 'Pagado' : 'Abono'} el ${L.showDate(p.date)}</small>
+  </button></article>`;
+}
+
 function home() {
-  const pending = services.filter((s) => s.nextDue).sort((a, b) => a.nextDue.localeCompare(b.nextDue));
-  const groups = [
-    ['Vencidos', pending.filter((s) => L.status(s, today()).key === 'late')],
-    ['Por vencer', pending.filter((s) => L.status(s, today()).key === 'soon')],
-    ['Más adelante', pending.filter((s) => L.status(s, today()).key === 'ok')],
-    ['Terminados', services.filter((s) => !s.nextDue)],
-  ];
-  const paid = L.monthSummary(payments, today().slice(0, 7)).total;
-  const soon = [...groups[0][1], ...groups[1][1]].reduce((t, s) => t + L.amountDue(s), 0);
-  return `<section class="totals">
-      <div><small>Pagado este mes</small><b>${L.money(paid)}</b></div>
-      <div><small>Urgente por pagar</small><b>${L.money(soon)}</b></div>
+  const b = L.monthBoard(services, payments, today());
+  const name = L.fromISO(today()).toLocaleDateString('es-CO', { month: 'long', year: 'numeric' });
+  const done = services.filter((s) => !s.nextDue);
+  const group = (title, list, draw) => (list.length ? `<h2>${title}</h2>${list.map(draw).join('')}` : '');
+  return `<h1 class="month">${name}</h1>
+    <section class="totals">
+      <div><small>Falta por pagar (${b.pending.length})</small><b>${L.money(b.pendingTotal)}</b></div>
+      <div><small>Ya pagué (${b.paid.length})</small><b>${L.money(b.paidTotal)}</b></div>
     </section>
-    ${services.length ? '' : '<p class="empty">Aún no hay servicios.<br>Toca <b>＋ Servicio</b> para agregar el primero (luz, agua, gas, internet…).</p>'}
-    ${groups.filter(([, l]) => l.length).map(([t, l]) => `<h2>${t}</h2>${l.map(card).join('')}`).join('')}
+    ${services.length ? '' : '<p class="empty">Aún no hay servicios.<br>Toca <b>＋ Servicio</b> para agregar cada uno (luz, agua, gas, internet…), o <b>📷 Leer recibo</b>.</p>'}
+    ${services.length && !b.pending.length ? '<p class="empty">🎉 No tienes pagos pendientes este mes.</p>' : ''}
+    ${group('Pendiente', b.pending, card)}
+    ${group('Pagado', b.paid, paidCard)}
+    ${group('Próximos meses', b.later, card)}
+    ${group('Terminados', done, card)}
     <label class="fab scan" for="scan">📷 Leer recibo</label>
     <button class="fab" data-act="new">＋ Servicio</button>`;
 }
