@@ -13,6 +13,7 @@ let services = [], payments = [], hour = 9;
 let backTo = null; // pantalla a la que vuelve la ventana abierta
 let scanFor = null; // servicio desde el que se pidió leer una foto
 let tab = 'home', month = today().slice(0, 7);
+let viewMonth = today().slice(0, 7); // mes que se está revisando en el inicio
 
 // Carga los datos, convierte los antiguos y recalcula lo pendiente de cada servicio.
 async function load() {
@@ -45,37 +46,46 @@ function fail(e) {
 
 /* ---------- Pantallas ---------- */
 
-function card(s) {
-  const st = L.status(s, today());
+// Con `m` la tarjeta corresponde a un mes distinto al actual y abre ese mes.
+function card(s, m = null) {
+  const st = m ? { key: 'soon', text: s.nextDue ? 'Pendiente · vence' : 'Pendiente · falta la factura' } : L.status(s, today());
+  const open = m ? `data-act="month" data-id="${s.id}|${m}"` : `data-act="detail" data-id="${s.id}"`;
+  const paying = m ? `data-act="addPayment" data-id="${s.id}|${m}"` : `data-act="pay" data-id="${s.id}"`;
   return `<article class="card ${st.key}">
-    <button class="main" data-act="detail" data-id="${s.id}">
+    <button class="main" ${open}>
       <strong>${esc(s.name)}</strong>
       <span class="amount">${L.amountDue(s) ? L.money(L.amountDue(s)) : ''}</span>
-      <small>${st.text}${s.nextDue ? ' · ' + L.showDate(s.nextDue) : ''}${s.bill ? ' · 🧾 factura' : ''}</small>
+      <small>${st.text}${s.nextDue ? (m ? ' ' : ' · ') + L.showDate(s.nextDue) : ''}${s.bill ? ' · 🧾 factura' : ''}</small>
     </button>
-    ${s.nextMonth ? `<button class="pay" data-act="pay" data-id="${s.id}">Pagar</button>` : ''}
+    ${s.nextMonth ? `<button class="pay" ${paying}>Pagar</button>` : ''}
   </article>`;
 }
 
 function paidCard(p) {
   return `<article class="card ok"><button class="main" data-act="month" data-id="${p.serviceId}|${p.month}">
     <strong>✅ ${esc(p.serviceName)}</strong><span class="amount">${L.money(p.amount)}</span>
-    <small>${L.monthName(p.month)} · ${p.covers ? 'pagado' : 'abono'} el ${L.showDate(p.date)}</small>
+    <small>${p.covers ? 'Pagado' : 'Abono'} el ${L.showDate(p.date)}</small>
   </button></article>`;
 }
 
 function home() {
-  const b = L.monthBoard(services, payments, today());
-  const name = L.fromISO(today()).toLocaleDateString('es-CO', { month: 'long', year: 'numeric' });
+  const current = today().slice(0, 7);
+  const other = viewMonth === current ? null : viewMonth;
+  const b = L.monthBoard(services, payments, today(), viewMonth);
   const group = (title, list, draw) => (list.length ? `<h2>${title}</h2>${list.map(draw).join('')}` : '');
-  return `<h1 class="month">${name}</h1>
+  return `<div class="months">
+      <button data-act="shiftMonth" data-id="-1" aria-label="Mes anterior">‹</button>
+      <input type="month" id="view-month" value="${viewMonth}" aria-label="Mes que se está revisando">
+      <button data-act="shiftMonth" data-id="1" aria-label="Mes siguiente">›</button>
+    </div>
+    ${other ? '<button class="wide" data-act="thisMonth">Volver al mes actual</button>' : ''}
     <section class="totals">
       <div><small>Falta por pagar (${b.pending.length})</small><b>${L.money(b.pendingTotal)}</b></div>
-      <div><small>Ya pagué (${b.paid.length})</small><b>${L.money(b.paidTotal)}</b></div>
+      <div><small>Pagado (${b.paid.length})</small><b>${L.money(b.paidTotal)}</b></div>
     </section>
     ${services.length ? '' : '<p class="empty">Aún no hay servicios.<br>Toca <b>＋ Servicio</b> para agregar cada uno (luz, agua, gas, internet…), o <b>📷 Leer foto o factura</b>.</p>'}
-    ${services.length && !b.pending.length ? '<p class="empty">🎉 No tienes pagos pendientes este mes.</p>' : ''}
-    ${group('Pendiente', b.pending, card)}
+    ${services.length && !b.pending.length ? `<p class="empty">${b.paid.length ? '🎉 No hay pagos pendientes en este mes.' : 'No hay registros en este mes.'}</p>` : ''}
+    ${group('Pendiente', b.pending, (s) => card(s, other))}
     ${group('Pagado', b.paid, paidCard)}
     <label class="fab scan" for="scan">📷 Leer foto o factura</label>
     <button class="fab" data-act="new">＋ Servicio</button>`;
@@ -84,7 +94,7 @@ function home() {
 // Cada servicio aparece una sola vez; al tocarlo se abre su carpeta.
 function list() {
   const sorted = [...services].sort((a, b) => a.name.localeCompare(b.name));
-  return `${sorted.length ? sorted.map(card).join('') : '<p class="empty">Aún no hay servicios.</p>'}
+  return `${sorted.length ? sorted.map((s) => card(s)).join('') : '<p class="empty">Aún no hay servicios.</p>'}
     <button class="fab" data-act="new">＋ Servicio</button>`;
 }
 
@@ -228,8 +238,7 @@ function monthPage(key, back) {
   const [id, m] = key.split('|');
   const s = svc(id);
   if (!s) return;
-  const data = L.serviceMonths(s, payments).find((x) => x.month === m);
-  if (!data) return servicePage(id);
+  const data = L.serviceMonths(s, payments).find((x) => x.month === m) || { month: m, record: null, payments: [], paid: false, total: 0 };
   const r = data.record;
   sheet(`${s.name} · ${L.monthName(m)}`, `
     <p><b>${data.paid ? `✅ Pagado: ${L.money(data.total)}` : '⏳ Pendiente'}</b></p>
@@ -500,6 +509,8 @@ const pay = (id) => payments.find((p) => p.id === id);
 const actions = {
   new: () => serviceForm(),
   detail: (id) => servicePage(id),
+  shiftMonth: (step) => { viewMonth = L.addMonths(viewMonth + '-01', Number(step), 1).slice(0, 7); render(); },
+  thisMonth: () => { viewMonth = today().slice(0, 7); render(); },
   month: (key) => monthPage(key, tab === 'home' && $('#sheet').hidden ? () => {} : null),
   addMonth: (id) => billForm(svc(id)),
   addPayment: (key) => {
@@ -581,6 +592,7 @@ document.addEventListener('click', (ev) => {
 document.addEventListener('change', (ev) => {
   const { id, value, files } = ev.target;
   if (id === 'month' && value) { month = value; render(); }
+  if (id === 'view-month' && value) { viewMonth = value; render(); }
   if (id === 'hour') db.put('settings', { id: 'hour', value: Number(value) }).then(changed).catch(fail);
   if (id === 'scan' && files[0]) received([files[0]], scanFor).catch(fail);
   if (id === 'restore' && files[0]) restore(files[0]).catch(fail);

@@ -5,6 +5,7 @@ Aplicación para Android que registra el pago de los servicios. Los datos se gua
 ## Qué hace
 
 - Una carpeta por servicio: sus meses, facturas, pagos y archivos, todo editable.
+- Selector de mes para revisar cualquier mes.
 - Tablero del mes: lo que falta por pagar, lo que ya se pagó y lo que viene.
 - Servicios con fecha límite, frecuencia y valor aproximado.
 - Recordatorios antes del vencimiento, el mismo día y si queda sin pagar.

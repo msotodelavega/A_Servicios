@@ -157,21 +157,33 @@ export function reminders(services, now, hour = 9, limit = 400) {
   return out.sort((a, b) => a.at - b.at).slice(0, limit).map((r, i) => ({ ...r, id: i + 1 }));
 }
 
-// Lo del mes: qué falta (incluye atrasados y lo que ya está por vencer), qué se pagó y qué viene después.
-export function monthBoard(services, payments, today) {
-  const month = today.slice(0, 7);
+const monthsBetween = (from, to) => (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5)) - Number(from.slice(5));
+
+// Cómo se ve un servicio en un mes distinto al actual: null si ese mes no queda nada por pagar.
+function inMonth(service, payments, month) {
+  if (paidMonths(service, payments).has(month)) return null;
+  const record = (service.records || []).find((r) => r.month === month) || null;
+  const next = service.nextMonth;
+  const expected = next && month >= next && (service.every ? monthsBetween(next, month) % service.every === 0 : month === next);
+  if (!record && !expected) return null;
+  const nextDue = record?.due || (service.dueDay ? addMonths(month + '-01', 0, service.dueDay) : null);
+  return { ...service, nextMonth: month, nextDue, bill: record };
+}
+
+// Un mes: qué falta por pagar y qué se pagó. En el mes actual también entran los atrasados
+// y lo que está por vencer.
+export function monthBoard(services, payments, today, month = today.slice(0, 7)) {
   const monthFor = (s) => s.nextMonth || s.nextDue.slice(0, 7);
   const order = (s) => s.nextDue || monthFor(s) + '-99';
-  const active = services.filter((s) => s.nextMonth || s.nextDue).sort((a, b) => order(a).localeCompare(order(b)));
-  const isPending = (s) => monthFor(s) <= month || status(s, today).key !== 'ok';
-  const paid = payments
-    .filter((p) => p.date.startsWith(month) || (p.covers && p.month === month))
-    .sort((a, b) => b.date.localeCompare(a.date));
-  const pending = active.filter(isPending);
+  const list =
+    month === today.slice(0, 7)
+      ? services.filter((s) => (s.nextMonth || s.nextDue) && (monthFor(s) <= month || status(s, today).key !== 'ok'))
+      : services.map((s) => inMonth(s, payments, month)).filter(Boolean);
+  const pending = list.sort((a, b) => order(a).localeCompare(order(b)));
+  const paid = payments.filter((p) => p.month === month).sort((a, b) => b.date.localeCompare(a.date));
   return {
     pending,
     paid,
-    later: active.filter((s) => !isPending(s)),
     pendingTotal: pending.reduce((t, s) => t + amountDue(s), 0),
     paidTotal: paid.reduce((t, p) => t + Number(p.amount || 0), 0),
   };

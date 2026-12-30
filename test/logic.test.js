@@ -36,7 +36,6 @@ test('tablero del mes: pendiente, pagado y próximos', () => {
     '2026-12-30',
   );
   assert.deepEqual(b.pending.map((x) => x.id), ['atrasado', 'del mes', 'por vencer']);
-  assert.deepEqual(b.later.map((x) => x.id), ['después']);
   assert.deepEqual([b.pendingTotal, b.paid.length, b.paidTotal], [30, 2, 10]);
 });
 
@@ -80,4 +79,14 @@ test('pagar no inventa la fecha límite ni el valor del mes siguiente', () => {
   assert.equal(status(s, '2027-01-02').text, 'Enero de 2027: falta la factura');
   assert.equal(monthBoard([s], payments, '2026-12-30').pending.length, 0);
   assert.equal(monthBoard([s], payments, '2027-01-02').pending.length, 1);
+});
+
+test('se puede revisar cualquier mes', () => {
+  const s = { id: 'a', every: 1, dueDay: 12, nextMonth: '2027-01', nextDue: '2027-01-12', records: [{ month: '2026-10', due: '2026-10-12', amount: 40, files: [] }] };
+  const paid = [{ serviceId: 'a', month: '2026-12', date: '2026-12-05', amount: 7, covers: true }];
+  const view = (m) => monthBoard([s], paid, '2026-12-30', m);
+  assert.deepEqual([view('2026-10').pendingTotal, view('2026-10').paid.length], [40, 0]);
+  assert.deepEqual([view('2026-11').pending.length, view('2026-11').paid.length], [0, 0]);
+  assert.equal(view('2027-02').pending[0].nextDue, '2027-02-12');
+  assert.equal(view('2027-02').pendingTotal, 0);
 });
