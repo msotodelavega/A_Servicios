@@ -33,7 +33,14 @@ adb logcat -c
 
 # Botón "Leer recibo" dentro de la aplicación.
 adb shell am force-stop $APP
-adb shell am start -W -n $APP/.MainActivity
+sleep 45   # deja que el dispositivo recién encendido termine sus tareas
+# Los servicios de Google del emulador a veces reinician y cierran la app: se reintenta.
+for intento in 1 2 3; do
+  adb shell am start -W -n $APP/.MainActivity; sleep 12
+  if dump | grep -q 'factura'; then break; fi
+  echo "La app no quedó en pantalla (intento $intento)"
+  adb logcat -d -b main,system,crash | grep -E "misservicios.*(died|Killing|crash)|Killing.*misservicios|FATAL" | tail -4 | cut -c1-200
+done
 tap "factura"
 screen "selector de archivos"
 tap "recibo.png" texto
