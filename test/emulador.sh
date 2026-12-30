@@ -26,7 +26,8 @@ tap() {
 
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb shell pm grant $APP android.permission.POST_NOTIFICATIONS
-adb push test/recibo-ejemplo.png /sdcard/Download/recibo.png
+adb push test/recibo-ejemplo.png /sdcard/Pictures/recibo.png
+adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/recibo.png
 adb shell content call --uri content://media --method scan_volume --arg external_primary
 sleep 8
 adb logcat -c
