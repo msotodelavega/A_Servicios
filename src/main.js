@@ -9,7 +9,8 @@ const today = () => L.toISO(new Date());
 const FREQ = { 1: 'Mensual', 2: 'Bimestral', 3: 'Trimestral', 6: 'Semestral', 12: 'Anual', 0: 'Una sola vez' };
 const METHODS = ['Transferencia', 'PSE / en línea', 'Tarjeta', 'Efectivo', 'Débito automático', 'Otro'];
 
-let services = [], payments = [], hour = 9;
+let services = [], payments = [], hour = 9, lastBackup = null;
+let year = today().slice(0, 4);
 let backTo = null; // pantalla a la que vuelve la ventana abierta
 let scanFor = null; // servicio desde el que se pidió leer una foto
 let tab = 'home', month = today().slice(0, 7);
@@ -31,12 +32,23 @@ async function load() {
     if (JSON.stringify(services[i]) !== JSON.stringify(stored)) await db.put('services', services[i]);
   }
   hour = (await db.get('settings', 'hour'))?.value ?? 9;
+  lastBackup = (await db.get('settings', 'lastBackup'))?.value ?? null;
 }
 
 async function changed() {
   await load();
   render();
-  await N.schedule(L.reminders(services, new Date(), hour)).catch(fail);
+  await N.schedule(notices()).catch(fail);
+}
+
+function notices() {
+  const list = L.reminders(services, new Date(), hour);
+  if (services.length) {
+    let at = L.fromISO(L.addDays(lastBackup || today(), 30), hour);
+    if (at <= new Date()) at = L.fromISO(L.addDays(today(), 1), hour);
+    list.push({ id: 99999, at, title: 'Copia de seguridad', body: 'Guarda una copia de tus pagos en Mis Servicios › Ajustes.' });
+  }
+  return list;
 }
 
 function fail(e) {
@@ -45,6 +57,16 @@ function fail(e) {
 }
 
 /* ---------- Pantallas ---------- */
+
+// Sin día límite no hay recordatorios de los meses que vienen.
+const noDay = (s) => !s.dueDay && s.every !== 0;
+const dayNotice = (s) => `<div class="notice">⚠️ <b>${esc(s.name)}</b> no tiene día límite: no te podré avisar.<button type="button" data-act="setDay" data-id="${s.id}">Poner día</button></div>`;
+const dayWarnings = () => services.filter(noDay).map(dayNotice).join('');
+
+function dayForm(s, back) {
+  sheet(`Día límite · ${s.name}`, field('¿Qué día del mes vence?', 'dueDay', '', 'type="number" min="1" max="31" inputmode="numeric" required'),
+    (d) => db.put('services', { ...s, dueDay: Number(d.get('dueDay')) }), back);
+}
 
 // Con `m` la tarjeta corresponde a un mes distinto al actual y abre ese mes.
 function card(s, m = null) {
@@ -80,11 +102,13 @@ function home() {
     </div>
     ${other ? '<button class="wide" data-act="thisMonth">Volver al mes actual</button>' : ''}
     <section class="totals">
-      <div><small>Falta por pagar (${b.pending.length})</small><b>${L.money(b.pendingTotal)}</b></div>
+      <div><small>Falta por pagar (${b.pending.length})</small><b>${b.unknown && !b.pendingTotal ? 'Sin valor' : L.money(b.pendingTotal)}</b>${b.unknown ? `<small>${b.unknown} sin valor todavía</small>` : ''}</div>
       <div><small>Pagado (${b.paid.length})</small><b>${L.money(b.paidTotal)}</b></div>
     </section>
     ${services.length ? '' : '<p class="empty">Aún no hay servicios.<br>Toca <b>＋ Servicio</b> para agregar cada uno (luz, agua, gas, internet…), o <b>📷 Leer foto o factura</b>.</p>'}
     ${services.length && !b.pending.length ? `<p class="empty">${b.paid.length ? '🎉 No hay pagos pendientes en este mes.' : 'No hay registros en este mes.'}</p>` : ''}
+    ${dayWarnings()}
+    ${L.backupDue(lastBackup, payments, today()) ? '<div class="notice">💾 Hace tiempo que no guardas una copia de tus datos.<button data-act="backup">Guardar copia</button></div>' : ''}
     ${group('Pendiente', b.pending, (s) => card(s, other))}
     ${group('Pagado', b.paid, paidCard)}
     <label class="fab scan" for="scan">📷 Leer foto o factura</label>
@@ -106,7 +130,16 @@ function history() {
     ${list.map((p) => `<article class="card"><button class="main" data-act="payment" data-id="${p.id}">
       <strong>${esc(p.serviceName)}</strong><span class="amount">${L.money(p.amount)}</span>
       <small>${L.showDate(p.date)} · ${esc(p.method)}${p.files.length ? ' · 📎 ' + p.files.length : ''}</small>
-    </button></article>`).join('')}`;
+    </button></article>`).join('')}
+    ${yearBlock()}`;
+}
+
+function yearBlock() {
+  const y = L.yearSummary(payments, year);
+  return `<h2>Resumen del año</h2>
+    <label>Año <input type="number" id="year" value="${year}" min="2000" max="2100" inputmode="numeric"></label>
+    <section class="totals"><div><small>Pagado en ${year}</small><b>${L.money(y.total)}</b></div></section>
+    ${y.rows.map((r) => `<div class="bar"><span>${esc(r.name)}</span><i><u style="width:${Math.round((r.total / y.rows[0].total) * 100)}%"></u></i><b>${L.money(r.total)}</b></div>`).join('')}`;
 }
 
 function settings() {
@@ -222,8 +255,9 @@ function servicePage(id) {
   sheet(s.name, `
     <p>${s.account ? esc(s.account) + '<br>' : ''}${s.dueDay ? `Fecha límite: día ${s.dueDay} de cada mes<br>` : ''}<b>${L.status(s, today()).text}</b>${s.nextDue ? ` · ${L.showDate(s.nextDue)}` : ''} · ${FREQ[s.every]}</p>
     ${s.nextMonth ? `<button type="button" class="wide primary" data-act="pay" data-id="${id}">Pagar</button>` : ''}
-    <label class="wide file" for="scan" data-id="${id}" data-mode="bill">📷 Cargar factura (lee los datos)</label>
-    <label class="wide file" for="scan" data-id="${id}" data-mode="pay">📷 Cargar comprobante de pago</label>
+    <label class="wide file" for="scan" data-id="${id}" data-mode="auto">📷 Cargar factura o comprobante</label>
+    ${noDay(s) ? dayNotice(s) : ''}
+    ${chart(s)}
     <h2>Meses</h2>
     ${months.length ? months.map(row).join('') : '<p>Aún no hay registros.</p>'}
     <button type="button" class="wide" data-act="addMonth" data-id="${id}">＋ Agregar un mes a mano</button>
@@ -231,6 +265,15 @@ function servicePage(id) {
     <button type="button" class="wide" data-act="edit" data-id="${id}">Editar datos del servicio</button>
     ${services.length > 1 ? `<button type="button" class="wide" data-act="merge" data-id="${id}">Unir con otro servicio repetido</button>` : ''}
     <button type="button" class="wide danger" data-act="removeService" data-id="${id}">Eliminar servicio</button>`);
+}
+
+// Comparativo de los últimos meses para notar cobros fuera de lo normal.
+function chart(s) {
+  const data = L.trend(s, payments, 6);
+  if (data.length < 2) return '';
+  const max = Math.max(...data.map((d) => d.value));
+  const change = (c) => (c === null ? '' : c > 0 ? `▲ ${c}%` : c < 0 ? `▼ ${-c}%` : '=');
+  return `<h2>Comparativo</h2>${data.map((d) => `<div class="bar"><span>${L.monthName(d.month).slice(0, 3)} ${d.month.slice(2, 4)}</span><i><u style="width:${Math.round((d.value / max) * 100)}%"></u></i><b>${L.money(d.value)}</b><em class="${d.change >= 20 ? 'up' : ''}">${change(d.change)}</em></div>`).join('')}`;
 }
 
 // Todo lo de un mes: la factura y sus pagos, editable.
@@ -252,7 +295,7 @@ function monthPage(key, back) {
     <h2>Pagos</h2>
     ${data.payments.map((p) => `<button type="button" class="wide" data-act="payment" data-id="${p.id}">${L.showDate(p.date)} · ${L.money(p.amount)}${p.covers ? '' : ' (abono)'}${p.files.length ? ' · 📎' : ''}</button>`).join('')}
     <button type="button" class="wide" data-act="addPayment" data-id="${key}">＋ Agregar pago de este mes</button>
-    <button type="button" class="wide danger" data-act="removeMonth" data-id="${key}">Borrar este mes</button>`, null, back || (() => servicePage(id)));
+    <button type="button" class="wide danger" data-act="removeMonth" data-id="${key}">Borrar este mes (no hubo cobro)</button>`, null, back || (() => servicePage(id)));
   const form = $('#sheet form');
   form.onsubmit = async (ev) => {
     ev.preventDefault();
@@ -378,7 +421,10 @@ async function received(incoming, target = null) {
   }
   const doc = parseDocument(text, today());
   const chosen = target && svc(target.id);
-  if (chosen) return resolve(await remember(chosen, doc), { ...doc, kind: target.mode === 'bill' ? 'bill' : 'receipt' }, files);
+  if (chosen) {
+    const kind = target.mode === 'pay' ? 'receipt' : doc.kind || (doc.dueDate ? 'bill' : 'receipt');
+    return resolve(await remember(chosen, doc), { ...doc, kind }, files);
+  }
   const s = matchService(doc, services);
   console.log('leido', JSON.stringify({ kind: doc.kind, amount: doc.amount, date: doc.date }));
   if (s && doc.amount && doc.kind === 'receipt') return savePayment(s, doc, files);
@@ -488,7 +534,10 @@ async function backup() {
   for (const f of await db.all('files')) files.push({ id: f.id, name: f.name, type: f.type, data: await N.toBase64(f.blob) });
   const data = { app: 'mis-servicios', version: 1, services, payments, files, settings: await db.all('settings') };
   const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
-  await N.share('Copia de seguridad de Mis Servicios', [{ name: `mis-servicios-${today()}.json`, blob }]);
+  const sent = await N.share('Copia de seguridad de Mis Servicios', [{ name: `mis-servicios-${today()}.json`, blob }]);
+  if (!sent) return;
+  await db.put('settings', { id: 'lastBackup', value: today() });
+  await changed();
 }
 
 async function restore(file) {
@@ -518,6 +567,7 @@ const actions = {
     paymentForm(svc(id), null, [], m);
   },
   merge: (id) => mergeForm(svc(id)),
+  setDay: (id) => dayForm(svc(id), $('#sheet').hidden ? null : () => servicePage(id)),
   removeMonth: async (key) => {
     const [id, m] = key.split('|');
     const s = svc(id);
@@ -527,7 +577,7 @@ const actions = {
     await removeFiles([...(s.records?.find((r) => r.month === m)?.files || []), ...gone.flatMap((p) => p.files)]);
     // Si era el mes pendiente, se deja de cobrar.
     const from = s.from?.startsWith(m) ? null : s.from;
-    await db.put('services', { ...s, from, records: (s.records || []).filter((r) => r.month !== m) });
+    await db.put('services', { ...s, from, skipped: [...new Set([...(s.skipped || []), m])], records: (s.records || []).filter((r) => r.month !== m) });
     hide();
     await changed();
     servicePage(id);
@@ -592,6 +642,7 @@ document.addEventListener('click', (ev) => {
 document.addEventListener('change', (ev) => {
   const { id, value, files } = ev.target;
   if (id === 'month' && value) { month = value; render(); }
+  if (id === 'year' && /^\d{4}$/.test(value)) { year = value; render(); }
   if (id === 'view-month' && value) { viewMonth = value; render(); }
   if (id === 'hour') db.put('settings', { id: 'hour', value: Number(value) }).then(changed).catch(fail);
   if (id === 'scan' && files[0]) received([files[0]], scanFor).catch(fail);
@@ -612,5 +663,5 @@ changed().then(async () => {
     },
   });
   await N.notificationsAllowed(true);
-  await N.schedule(L.reminders(services, new Date(), hour));
+  await N.schedule(notices());
 }).catch(fail);

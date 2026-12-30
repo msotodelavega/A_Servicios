@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addMonths, status, migrate, recompute, serviceMonths, payMonth, putRecord, reminders, monthSummary, amountDue, monthBoard, fromISO } from '../src/logic.js';
+import { addMonths, status, migrate, recompute, serviceMonths, payMonth, putRecord, reminders, monthSummary, trend, yearSummary, backupDue, amountDue, monthBoard, fromISO } from '../src/logic.js';
 
 test('el día 31 se ajusta a fin de mes y luego se recupera', () => {
   assert.equal(addMonths('2027-01-31', 1, 31), '2027-02-28');
@@ -47,7 +47,7 @@ test('lo pendiente sale de las facturas y pagos del servicio', () => {
   assert.equal(recompute(base, [paidIn('2026-11')]).nextDue, '2026-12-15');
   const s = { ...base, records: putRecord([], { month: '2026-12', due: '2026-12-20', amount: 80 }) };
   assert.deepEqual([recompute(s, [paidIn('2026-11')]).nextDue, recompute(s, [paidIn('2026-11')]).bill.amount], ['2026-12-20', 80]);
-  assert.equal(recompute(s, [paidIn('2026-12')]).nextDue, '2027-01-15');
+  assert.equal(recompute(s, [paidIn('2026-11'), paidIn('2026-12')]).nextDue, '2027-01-15');
   assert.equal(recompute({ ...base, every: 0 }, [paidIn('2026-11')]).nextDue, null);
 });
 
@@ -89,4 +89,19 @@ test('se puede revisar cualquier mes', () => {
   assert.deepEqual([view('2026-11').pending.length, view('2026-11').paid.length], [0, 0]);
   assert.equal(view('2027-02').pending[0].nextDue, '2027-02-12');
   assert.equal(view('2027-02').pendingTotal, 0);
+});
+
+test('pagar por adelantado no oculta meses; «sin cobro» los salta', () => {
+  const paid = [paidIn('2026-11'), paidIn('2027-03')];
+  assert.equal(recompute(base, paid).nextMonth, '2026-12');
+  assert.equal(recompute({ ...base, skipped: ['2026-12'] }, paid).nextMonth, '2027-01');
+  assert.equal(recompute({ ...base, every: 2 }, [paidIn('2026-12')]).nextMonth, '2027-02');
+});
+
+test('comparativo, resumen anual y aviso de copia', () => {
+  const s = { ...base, records: [] };
+  const paid = [paidIn('2026-11', { amount: 100 }), paidIn('2026-12', { amount: 130 })];
+  assert.deepEqual(trend(s, paid).map((t) => [t.month, t.change]), [['2026-12', 30], ['2026-11', null]]);
+  assert.equal(yearSummary(paid, '2026').total, 230);
+  assert.deepEqual([backupDue(null, [], '2026-12-30'), backupDue('2026-11-01', [], '2026-12-30'), backupDue('2026-12-20', paid, '2026-12-30')], [false, true, false]);
 });

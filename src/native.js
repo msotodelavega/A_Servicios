@@ -39,8 +39,9 @@ export async function share(text, files = []) {
       await Share.share({ text, ...(uris.length ? { files: uris } : {}) });
     } catch (e) {
       if (!/cancel/i.test(e.message)) throw e;
+      return false;
     }
-    return;
+    return true;
   }
   if (files.length) {
     for (const f of files) {
@@ -51,6 +52,7 @@ export async function share(text, files = []) {
   } else {
     window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
   }
+  return true;
 }
 
 export async function notificationsAllowed(ask) {

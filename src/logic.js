@@ -94,14 +94,25 @@ export function recompute(service, payments) {
     return { ...service, nextMonth: open.month, nextDue: open.due || usual(open.month), bill };
   }
   const from = service.from && !paid.has(monthOf(service.from)) ? service.from : null;
-  const last = [...paid].sort().at(-1);
-  let nextMonth = monthOf(from) || service.since || null;
-  if (last) {
-    const following = service.every ? monthOf(addMonths(last + '-01', service.every, 1)) : null;
-    nextMonth = following && monthOf(from) > following ? monthOf(from) : following;
-  }
+  const nextMonth = firstUnpaid(service, paid, monthOf(from));
   const nextDue = nextMonth && monthOf(from) === nextMonth ? from : usual(nextMonth);
   return { ...service, nextMonth, nextDue, bill: null };
+}
+
+// Primer mes sin pagar desde que se sigue el servicio. Pagar un mes adelantado no oculta los anteriores;
+// los meses marcados como «sin cobro» se saltan.
+function firstUnpaid(service, paid, fromMonth) {
+  const closed = [...paid, ...(service.skipped || [])].sort();
+  let month = service.since || fromMonth || closed[0] || null;
+  if (!month) return null;
+  if (!service.every) return closed.length ? null : month;
+  const step = (m, n) => addMonths(m + '-01', n, 1).slice(0, 7);
+  for (;;) {
+    const end = step(month, service.every);
+    const hit = closed.filter((m) => m >= month && m < end).at(-1);
+    if (!hit) return month;
+    month = step(hit, service.every);
+  }
 }
 
 // La carpeta del servicio: un renglón por mes, del más reciente al más antiguo.
@@ -161,7 +172,7 @@ const monthsBetween = (from, to) => (Number(to.slice(0, 4)) - Number(from.slice(
 
 // Cómo se ve un servicio en un mes distinto al actual: null si ese mes no queda nada por pagar.
 function inMonth(service, payments, month) {
-  if (paidMonths(service, payments).has(month)) return null;
+  if (paidMonths(service, payments).has(month) || service.skipped?.includes(month)) return null;
   const record = (service.records || []).find((r) => r.month === month) || null;
   const next = service.nextMonth;
   const expected = next && month >= next && (service.every ? monthsBetween(next, month) % service.every === 0 : month === next);
@@ -185,12 +196,38 @@ export function monthBoard(services, payments, today, month = today.slice(0, 7))
     pending,
     paid,
     pendingTotal: pending.reduce((t, s) => t + amountDue(s), 0),
+    unknown: pending.filter((s) => !amountDue(s)).length,
     paidTotal: paid.reduce((t, p) => t + Number(p.amount || 0), 0),
   };
 }
 
 export const showDate = (iso) => (iso ? iso.split('-').reverse().join('/') : '');
 export const money = (n) => '$ ' + Number(n || 0).toLocaleString('es-CO', { maximumFractionDigits: 2 });
+
+// Valor de cada mes de un servicio (lo pagado o, si falta, lo facturado) y su cambio frente al anterior.
+export function trend(service, payments, count = 12) {
+  const values = serviceMonths(service, payments)
+    .map((m) => ({ month: m.month, value: m.paid ? m.total : Number(m.record?.amount || 0) }))
+    .filter((m) => m.value)
+    .slice(0, count);
+  return values.map((m, i) => ({ ...m, change: values[i + 1] ? Math.round((m.value / values[i + 1].value - 1) * 100) : null }));
+}
+
+// Total pagado en el año por servicio y en general, según el mes al que corresponde cada pago.
+export function yearSummary(payments, year) {
+  const by = new Map();
+  let total = 0;
+  for (const p of payments.filter((p) => p.month?.startsWith(year))) {
+    const row = by.get(p.serviceId) || { name: p.serviceName, total: 0 };
+    row.total += Number(p.amount || 0);
+    total += Number(p.amount || 0);
+    by.set(p.serviceId, row);
+  }
+  return { rows: [...by.values()].sort((a, b) => b.total - a.total), total };
+}
+
+// Toca hacer copia si nunca se ha hecho (y ya hay datos) o si la última tiene más de 30 días.
+export const backupDue = (last, payments, today) => (last ? daysBetween(last, today) >= 30 : payments.length >= 3);
 
 export function monthSummary(payments, month) {
   const list = payments.filter((p) => p.date.startsWith(month)).sort((a, b) => a.date.localeCompare(b.date));

@@ -65,5 +65,5 @@ Disponible`, '2026-12-29');
 test('nombre propuesto y número de contrato', () => {
   const d = parseDocument('Factura de venta\nAcueducto\nContrato: 7788991\nTotal a pagar $ 80.000', '2026-12-30');
   assert.deepEqual([suggestName(d), findAccount(d.text)], ['Agua', '7788991']);
-  assert.equal(suggestName({ payee: 'aguas de cartagena', text: '' }), 'Aguas de Cartagena');
+  assert.equal(suggestName({ payee: 'aguas de ejemplo', text: '' }), 'Aguas de Ejemplo');
 });
