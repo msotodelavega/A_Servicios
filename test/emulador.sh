@@ -47,6 +47,8 @@ screen "selector de archivos"
 tap "recibo.png" texto
 sleep 25; screen "despues de elegir la imagen"
 
+sleep 5
+echo "===== AL FRENTE: $(adb shell dumpsys activity activities | grep -m1 topResumedActivity)"
 echo "===== APLICACIONES QUE RECIBEN IMÁGENES"
 adb shell cmd package query-activities --brief -a android.intent.action.SEND -t image/png | grep /
 echo "===== REGISTRO"

@@ -60,19 +60,20 @@ export async function notificationsAllowed(ask) {
   return p.display === 'granted';
 }
 
+// Los avisos no usan alarmas exactas: Android abriría sus ajustes cada vez que se programan.
 export async function schedule(list) {
   if (!(await notificationsAllowed(false))) return;
   const { notifications } = await LocalNotifications.getPending();
   if (notifications.length) await LocalNotifications.cancel({ notifications: notifications.map(({ id }) => ({ id })) });
   if (!list.length) return;
   await LocalNotifications.schedule({
-    notifications: list.map((r) => ({ id: r.id, title: r.title, body: r.body, schedule: { at: r.at, allowWhileIdle: true } })),
+    notifications: list.map((r) => ({ id: r.id, title: r.title, body: r.body, isExactNotification: false, schedule: { at: r.at, allowWhileIdle: true } })),
   });
 }
 
 export async function testNotification() {
   await LocalNotifications.schedule({
-    notifications: [{ id: 100000, title: 'Mis Servicios', body: 'Los recordatorios funcionan.', schedule: { at: new Date(Date.now() + 5000) } }],
+    notifications: [{ id: 100000, title: 'Mis Servicios', body: 'Los recordatorios funcionan.', isExactNotification: false, schedule: { at: new Date(Date.now() + 5000) } }],
   });
 }
 
