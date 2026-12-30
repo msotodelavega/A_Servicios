@@ -115,6 +115,22 @@ const HINTS = {
 };
 const has = (text, word) => new RegExp(`(^|[^a-z0-9])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9])`).test(text);
 
+// Número de contrato o suscriptor de una factura, para reconocerla la próxima vez.
+export function findAccount(text) {
+  const m = text.match(/(?:contrato|poliza|\bnic\b|numero de cuenta|cuenta contrato|suscriptor|codigo de usuario)\s*(?:n[o°º]\.?|numero|#)?\s*[:.#-]?\s*(\d{5,})/);
+  return m ? m[1] : '';
+}
+
+// Nombre propuesto para un servicio nuevo: a quién se pagó o, si no se sabe, el tipo de servicio.
+export function suggestName(doc) {
+  if (doc.payee) {
+    return doc.payee.split(' ').map((w, i) => (i && /^(de|del|la|las|los|y)$/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
+  }
+  const names = ['Energía', 'Agua', 'Gas', 'Internet', 'Administración'];
+  const found = Object.values(HINTS).flatMap((words, i) => (words.some((w) => has(doc.text, w)) ? [names[i]] : []));
+  return found.length === 1 ? found[0] : '';
+}
+
 // Devuelve el servicio solo si uno supera claramente a los demás.
 export function matchService(doc, services) {
   const digits = doc.text.replace(/(\d)[ .-](?=\d)/g, '$1');

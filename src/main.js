@@ -1,7 +1,7 @@
 import * as db from './db.js';
 import * as L from './logic.js';
 import * as N from './native.js';
-import { parseDocument, matchService } from './parse.js';
+import { parseDocument, matchService, findAccount, suggestName } from './parse.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -10,6 +10,7 @@ const FREQ = { 1: 'Mensual', 2: 'Bimestral', 3: 'Trimestral', 6: 'Semestral', 12
 const METHODS = ['Transferencia', 'PSE / en línea', 'Tarjeta', 'Efectivo', 'Débito automático', 'Otro'];
 
 let services = [], payments = [], hour = 9;
+let scanFor = null; // servicio desde el que se pidió leer una foto
 let tab = 'home', month = today().slice(0, 7);
 
 async function load() {
@@ -59,13 +60,13 @@ function home() {
       <div><small>Falta por pagar (${b.pending.length})</small><b>${L.money(b.pendingTotal)}</b></div>
       <div><small>Ya pagué (${b.paid.length})</small><b>${L.money(b.paidTotal)}</b></div>
     </section>
-    ${services.length ? '' : '<p class="empty">Aún no hay servicios.<br>Toca <b>＋ Servicio</b> para agregar cada uno (luz, agua, gas, internet…), o <b>📷 Leer recibo</b>.</p>'}
+    ${services.length ? '' : '<p class="empty">Aún no hay servicios.<br>Toca <b>＋ Servicio</b> para agregar cada uno (luz, agua, gas, internet…), o <b>📷 Leer foto o factura</b>.</p>'}
     ${services.length && !b.pending.length ? '<p class="empty">🎉 No tienes pagos pendientes este mes.</p>' : ''}
     ${group('Pendiente', b.pending, card)}
     ${group('Pagado', b.paid, paidCard)}
     ${group('Próximos meses', b.later, card)}
     ${group('Terminados', done, card)}
-    <label class="fab scan" for="scan">📷 Leer recibo</label>
+    <label class="fab scan" for="scan">📷 Leer foto o factura</label>
     <button class="fab" data-act="new">＋ Servicio</button>`;
 }
 
@@ -152,12 +153,15 @@ const fileList = (ids = []) =>
 
 function serviceForm(s = {}) {
   sheet(s.id ? 'Editar servicio' : 'Nuevo servicio', `
+    ${s.id ? '' : '<label class="wide file" for="scan">📷 Crearlo desde una factura o comprobante</label>'}
     ${field('Nombre', 'name', s.name, 'required placeholder="Ej.: Energía"')}
-    ${field('Empresa o número de cuenta', 'account', s.account)}
-    ${field('Valor aproximado', 'amount', s.amount, 'type="number" min="0" step="any" inputmode="decimal"')}
     ${field(s.id && !s.nextDue ? 'Nueva fecha límite' : 'Próxima fecha límite', 'nextDue', s.id ? s.nextDue : today(), `type="date" ${s.id && !s.nextDue ? '' : 'required'}`)}
+    <details><summary>Más opciones</summary>
+    ${field('Empresa o número de cuenta', 'account', s.account)}
+    ${field('Valor aproximado', 'amount', s.amount || '', 'type="number" min="0" step="any" inputmode="decimal"')}
     <label>Se paga<select name="every">${options([1, 2, 3, 6, 12, 0].map((k) => [k, FREQ[k]]), s.every ?? 1)}</select></label>
-    ${field('Avisarme con anticipación (días)', 'remindDays', s.remindDays ?? 3, 'type="number" min="0" max="30" required')}`,
+    ${field('Avisarme con anticipación (días)', 'remindDays', s.remindDays ?? 3, 'type="number" min="0" max="30" required')}
+    </details>`,
   async (d) => {
     const nextDue = d.get('nextDue') || null;
     const dueDay = !nextDue ? s.dueDay : nextDue === s.nextDue ? s.dueDay : L.fromISO(nextDue).getDate();
@@ -184,13 +188,15 @@ function paymentForm(s, p, incoming = []) {
   p ||= { date: today(), amount: L.amountDue(s) || '', method: METHODS[0], files: [] };
   sheet(editing ? `Editar pago · ${p.serviceName}` : `Registrar pago · ${s.name}`, `
     ${field('Valor pagado', 'amount', p.amount, 'type="number" min="0" step="any" inputmode="decimal" required')}
+    ${attach('Foto o PDF del comprobante (opcional)')}
+    <details><summary>Más detalles</summary>
     ${field('Fecha de pago', 'date', p.date, 'type="date" required')}
     <label>Medio de pago<select name="method">${options(METHODS.map((m) => [m, m]), p.method)}</select></label>
     ${field('Número de comprobante', 'ref', p.ref)}
     <label>Nota<textarea name="note" rows="2">${esc(p.note)}</textarea></label>
     ${incoming.length ? `<p>📎 Se adjuntarán ${incoming.length} archivo(s) recibido(s).</p>` : ''}
-    ${attach('Foto o PDF del comprobante')}
-    ${!editing && s.nextDue ? `<label class="check"><input type="checkbox" name="covers" checked> Queda pagado el período que vence el ${L.showDate(s.nextDue)} (desmarca si es un abono)</label>` : ''}`,
+    ${!editing && s.nextDue ? `<label class="check"><input type="checkbox" name="covers" checked> Queda pagado el período que vence el ${L.showDate(s.nextDue)} (desmarca si es un abono)</label>` : ''}
+    </details>`,
   async (d) => {
     const files = [...p.files, ...(await saveFiles([...incoming, ...d.getAll('files')]))];
     const data = { amount: Number(d.get('amount')), date: d.get('date'), method: d.get('method'), ref: d.get('ref').trim(), note: d.get('note').trim(), files };
@@ -202,13 +208,21 @@ function paymentForm(s, p, incoming = []) {
   });
 }
 
+function payChoice(s) {
+  const amount = L.amountDue(s);
+  sheet(`Pagar · ${s.name}`, `
+    <label class="wide primary big" for="scan" data-id="${s.id}" data-mode="pay">📷 Elegir foto del comprobante<small>La app lee el valor y la fecha</small></label>
+    ${amount ? `<button type="button" class="wide big" data-act="quickPay" data-id="${s.id}">✅ Ya pagué ${L.money(amount)}<small>Sin comprobante, con fecha de hoy</small></button>` : ''}
+    <button type="button" class="wide" data-act="manualPay" data-id="${s.id}">Escribir los datos</button>`);
+}
+
 function detail(s) {
   const past = payments.filter((p) => p.serviceId === s.id).sort((a, b) => b.date.localeCompare(a.date));
   sheet(s.name, `
     <p>${esc(s.account)}</p>
     <p><b>${L.status(s, today()).text}</b>${s.nextDue ? ` · ${L.showDate(s.nextDue)}` : ''} · ${FREQ[s.every]}</p>
     ${s.nextDue ? `<button type="button" class="wide primary" data-act="pay" data-id="${s.id}">Registrar pago</button>` : ''}
-    <button type="button" class="wide" data-act="bill" data-id="${s.id}">${s.bill ? 'Actualizar factura' : 'Agregar factura'}</button>
+    <label class="wide file" for="scan" data-id="${s.id}" data-mode="bill">📷 ${s.bill ? 'Actualizar' : 'Agregar'} factura (lee los datos)</label>
     ${fileList(s.bill?.files)}
     <button type="button" class="wide" data-act="edit" data-id="${s.id}">Editar servicio</button>
     <button type="button" class="wide danger" data-act="removeService" data-id="${s.id}">Eliminar servicio</button>
@@ -242,7 +256,7 @@ function closeViewer() {
 }
 
 // Lee el archivo y, si reconoce todo, lo guarda sin preguntar.
-async function received(incoming) {
+async function received(incoming, target = null) {
   closeViewer();
   const files = incoming.map((f) => ({ name: f.name, type: f.type, blob: f.blob || f }));
   sheet('Leyendo el recibo…', '<p>Un momento.</p>');
@@ -254,16 +268,21 @@ async function received(incoming) {
     alert('No se pudo leer el texto del recibo: ' + (e?.message || e));
   }
   const doc = parseDocument(text, today());
+  const chosen = target && svc(target.id);
+  if (chosen) return resolve(await remember(chosen, doc), { ...doc, kind: target.mode === 'bill' ? 'bill' : 'receipt' }, files);
   const s = matchService(doc, services);
   console.log('leido', JSON.stringify({ kind: doc.kind, amount: doc.amount, date: doc.date }));
   if (s && doc.amount && doc.kind === 'receipt') return savePayment(s, doc, files);
   if (s && doc.amount && doc.kind === 'bill' && doc.dueDate) return saveBill(s, doc, files);
+  if (s) return resolve(s, doc, files);
+  // La primera vez, sin servicios creados, se crea solo con lo leído.
+  if (!services.length && suggestName(doc) && doc.amount) return createFromDoc(suggestName(doc), doc, files);
   ask(doc, files);
 }
 
-async function savePayment(s, doc, files) {
+async function savePayment(s, doc, files, confirmed = false) {
   const date = doc.date || today();
-  const twin = payments.find((p) => p.serviceId === s.id && ((doc.ref && p.ref === doc.ref) || (!doc.ref && p.date === date && p.amount === doc.amount)));
+  const twin = !confirmed && payments.find((p) => p.serviceId === s.id && ((doc.ref && p.ref === doc.ref) || (!doc.ref && p.date === date && p.amount === doc.amount)));
   if (twin) {
     paymentView(twin);
     return alert('Este recibo ya estaba registrado. No se guardó otra vez.');
@@ -276,7 +295,7 @@ async function savePayment(s, doc, files) {
   if (covers) await db.put('services', L.afterPayment(s));
   await changed();
   const state = !covers ? 'Quedó como abono.' : svc(s.id).nextDue ? `Próximo vencimiento: ${L.showDate(svc(s.id).nextDue)}.` : 'Servicio pagado.';
-  paymentView(pay(p.id), `✅ Guardado automáticamente en ${s.name}. ${state}${doc.date ? '' : ' No encontré la fecha: puse la de hoy.'}`);
+  paymentView(pay(p.id), `✅ Guardado automáticamente en ${s.name}. ${state}${doc.date || confirmed ? '' : ' No encontré la fecha: puse la de hoy.'}`);
 }
 
 async function saveBill(s, doc, files) {
@@ -295,49 +314,57 @@ function ask(doc, files) {
   sheet('¿De qué servicio es?', `
     <p>${found.length ? esc(found.join(' · ')) : 'No pude leer los datos del archivo.'}</p>
     ${services.map((s) => `<button type="button" class="wide ${s === guess ? 'primary' : ''}" data-service="${s.id}">${esc(s.name)}</button>`).join('')}
-    <button type="button" class="wide" data-service="">＋ Es un servicio nuevo</button>`);
+    <button type="button" class="wide" data-service="">＋ ${suggestName(doc) && doc.amount ? `Crear «${esc(suggestName(doc))}»` : 'Es un servicio nuevo'}</button>`);
   $('#sheet form').onclick = async (ev) => {
     const b = ev.target.closest('[data-service]');
     if (!b) return;
     try {
-      if (!b.dataset.service) return newFromDoc(doc, files);
-      const s = learn(svc(b.dataset.service), doc);
-      await db.put('services', s);
-      await resolve(s, doc, files);
+      b.disabled = true;
+      if (!b.dataset.service) return suggestName(doc) && doc.amount ? await createFromDoc(suggestName(doc), doc, files) : newFromDoc(doc, files);
+      await resolve(await remember(svc(b.dataset.service), doc), doc, files);
     } catch (e) { fail(e); }
   };
 }
 
-const learn = (s, doc) => (doc.payee ? { ...s, keywords: [...new Set([...(s.keywords || []), doc.payee])] } : s);
+// Recuerda el destinatario y el número de contrato para reconocer el servicio la próxima vez.
+function learn(s, doc) {
+  const account = s.account || (doc.kind === 'bill' ? findAccount(doc.text || '') : '');
+  return { ...s, account, keywords: doc.payee ? [...new Set([...(s.keywords || []), doc.payee])] : s.keywords };
+}
+async function remember(s, doc) {
+  const updated = learn(s, doc);
+  await db.put('services', updated);
+  return updated;
+}
+async function createFromDoc(name, doc, files) {
+  const nextDue = doc.dueDate || doc.date || today();
+  const s = learn({ id: db.uid(), name, account: '', amount: doc.amount, nextDue, dueDay: L.fromISO(nextDue).getDate(), every: 1, remindDays: 3 }, doc);
+  await db.put('services', s);
+  await changed();
+  await resolve(svc(s.id), doc, files);
+}
 
 async function resolve(s, doc, files) {
   const isBill = doc.kind === 'bill';
   if (doc.amount && !isBill) return savePayment(s, doc, files);
   if (doc.amount && doc.dueDate) return saveBill(s, doc, files);
   close();
-  if (isBill) return billForm({ ...s, bill: { ...s.bill, amount: doc.amount || '' } }, files);
+  if (isBill) return billForm({ ...s, nextDue: doc.dueDate || s.nextDue, bill: { ...s.bill, amount: doc.amount || '' } }, files);
   paymentForm(s, null, files);
 }
 
 function newFromDoc(doc, files) {
-  const name = doc.payee ? doc.payee.replace(/\b\w/, (c) => c.toUpperCase()) : '';
   sheet('Servicio nuevo', `
-    ${field('Nombre', 'name', name, 'required placeholder="Ej.: Energía"')}
+    ${field('Nombre', 'name', suggestName(doc), 'required placeholder="Ej.: Energía"')}
     ${doc.amount ? '' : field('Valor', 'amount', '', 'type="number" min="1" step="any" inputmode="decimal" required')}
-    <p>Se crea como pago mensual. Puedes cambiarlo después en «Editar servicio».</p>`);
+    <button type="submit" class="wide primary">Guardar</button>`);
   const form = $('#sheet form');
-  form.insertAdjacentHTML('beforeend', '<button type="submit" class="wide primary">Guardar</button>');
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     $('[type=submit]', form).disabled = true;
     try {
       const d = new FormData(form);
-      const amount = doc.amount || Number(d.get('amount'));
-      const nextDue = doc.dueDate || doc.date || today();
-      const s = learn({ id: db.uid(), name: d.get('name').trim(), account: '', amount, nextDue, dueDay: L.fromISO(nextDue).getDate(), every: 1, remindDays: 3 }, doc);
-      await db.put('services', s);
-      await changed();
-      await resolve(svc(s.id), { ...doc, amount }, files);
+      await createFromDoc(d.get('name').trim(), { ...doc, amount: doc.amount || Number(d.get('amount')) }, files);
     } catch (e) { fail(e); }
   };
 }
@@ -371,8 +398,14 @@ const actions = {
   new: () => serviceForm(),
   detail: (id) => detail(svc(id)),
   edit: (id) => serviceForm(svc(id)),
-  pay: (id) => paymentForm(svc(id)),
-  bill: (id) => billForm(svc(id)),
+  pay: (id) => payChoice(svc(id)),
+  manualPay: (id) => paymentForm(svc(id)),
+  quickPay: (id) => {
+    const s = svc(id);
+    const same = payments.some((p) => p.serviceId === id && p.date === today() && p.amount === L.amountDue(s));
+    if (same && !confirm(`Hoy ya registraste un pago igual de ${s.name}. ¿Registrar otro?`)) return;
+    return savePayment(s, { amount: L.amountDue(s), date: today(), method: 'Otro', ref: '' }, [], true);
+  },
   payment: (id) => paymentView(pay(id)),
   editPayment: (id) => paymentForm(svc(pay(id).serviceId), pay(id)),
   file: fileView,
@@ -411,6 +444,8 @@ const actions = {
 };
 
 document.addEventListener('click', (ev) => {
+  const picker = ev.target.closest('label[for=scan]');
+  if (picker) scanFor = picker.dataset.id ? { id: picker.dataset.id, mode: picker.dataset.mode } : null;
   const t = ev.target.closest('[data-tab]');
   if (t) { tab = t.dataset.tab; return render(); }
   const b = ev.target.closest('[data-act]');
@@ -421,7 +456,7 @@ document.addEventListener('change', (ev) => {
   const { id, value, files } = ev.target;
   if (id === 'month' && value) { month = value; render(); }
   if (id === 'hour') db.put('settings', { id: 'hour', value: Number(value) }).then(changed).catch(fail);
-  if (id === 'scan' && files[0]) received([files[0]]).catch(fail);
+  if (id === 'scan' && files[0]) received([files[0]], scanFor).catch(fail);
   if (id === 'restore' && files[0]) restore(files[0]).catch(fail);
   // Permite volver a elegir el mismo archivo.
   if (id === 'scan' || id === 'restore') ev.target.value = '';
@@ -429,7 +464,7 @@ document.addEventListener('change', (ev) => {
 
 changed().then(async () => {
   N.listen({
-    onShared: received,
+    onShared: (files) => received(files),
     onResume: () => changed().catch(fail),
     onBack: () => {
       if (!$('#viewer').hidden) { closeViewer(); return true; }

@@ -34,7 +34,7 @@ adb logcat -c
 # Botón "Leer recibo" dentro de la aplicación.
 adb shell am force-stop $APP
 adb shell am start -W -n $APP/.MainActivity
-tap "Leer recibo"
+tap "factura"
 screen "selector de archivos"
 tap "recibo.png" texto
 sleep 25; screen "despues de elegir la imagen"

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseAmount, parseDocument, matchService } from '../src/parse.js';
+import { parseAmount, parseDocument, matchService, findAccount, suggestName } from '../src/parse.js';
 
 test('formatos de valor', () => {
   for (const [t, n] of [['98.500', 98500], ['98,500.00', 98500], ['1.234.567,89', 1234567.89], ['98500', 98500]]) assert.equal(parseAmount(t), n);
@@ -60,4 +60,10 @@ M01234567
 Disponible`, '2026-12-29');
   assert.deepEqual([d.kind, d.amount, d.date, d.ref, d.payee, d.method], ['receipt', 123456, '2026-12-25', 'M01234567', 'aguas de ejemplo', 'Transferencia']);
   assert.equal(matchService(d, [{ name: 'Agua' }, { name: 'Luz' }])?.name, 'Agua');
+});
+
+test('nombre propuesto y número de contrato', () => {
+  const d = parseDocument('Factura de venta\nAcueducto\nContrato: 7788991\nTotal a pagar $ 80.000', '2026-12-30');
+  assert.deepEqual([suggestName(d), findAccount(d.text)], ['Agua', '7788991']);
+  assert.equal(suggestName({ payee: 'aguas de cartagena', text: '' }), 'Aguas de Cartagena');
 });
