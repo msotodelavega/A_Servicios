@@ -232,13 +232,14 @@ function monthPage(key, back) {
   if (!data) return servicePage(id);
   const r = data.record;
   sheet(`${s.name} · ${L.monthName(m)}`, `
-    <p><b>${data.paid ? '✅ Pagado' : '⏳ Pendiente'}</b></p>
-    <h2>Factura</h2>
-    ${field('Valor de la factura', 'amount', r?.amount || '', 'type="number" min="0" step="any" inputmode="decimal"')}
+    <p><b>${data.paid ? `✅ Pagado: ${L.money(data.total)}` : '⏳ Pendiente'}</b></p>
+    <details ${data.paid && !r ? '' : 'open'}><summary>${r ? `Factura de ${L.monthName(m)}` : `Agregar la factura de ${L.monthName(m)}${data.paid ? ' (opcional)' : ''}`}</summary>
+    ${field('Lo que cobraron este mes', 'amount', r?.amount || '', 'type="number" min="0" step="any" inputmode="decimal"')}
     ${field('Fecha límite de pago', 'due', r?.due || '', 'type="date"')}
     ${removable(r?.files)}
     ${attach('Agregar foto o PDF de la factura')}
     <button type="submit" class="wide primary">Guardar cambios</button>
+    </details>
     <h2>Pagos</h2>
     ${data.payments.map((p) => `<button type="button" class="wide" data-act="payment" data-id="${p.id}">${L.showDate(p.date)} · ${L.money(p.amount)}${p.covers ? '' : ' (abono)'}${p.files.length ? ' · 📎' : ''}</button>`).join('')}
     <button type="button" class="wide" data-act="addPayment" data-id="${key}">＋ Agregar pago de este mes</button>
