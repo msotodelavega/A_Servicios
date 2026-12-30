@@ -25,8 +25,14 @@ export function addMonths(iso, months, dueDay) {
 
 export const daysBetween = (from, to) => Math.round((fromISO(to) - fromISO(from)) / 86400000);
 
+// `nextMonth` es el mes que falta por pagar; `nextDue`, su fecha límite (puede no conocerse aún).
 export function status(service, today) {
-  if (!service.nextDue) return { key: 'done', days: null, text: 'Pagado' };
+  const month = service.nextMonth || service.nextDue?.slice(0, 7);
+  if (!month) return { key: 'done', days: null, text: 'Pagado' };
+  if (!service.nextDue) {
+    const due = month <= today.slice(0, 7);
+    return { key: due ? 'soon' : 'ok', days: null, text: `${monthName(month)}: falta la factura` };
+  }
   const days = daysBetween(today, service.nextDue);
   if (days < 0) return { key: 'late', days, text: days === -1 ? 'Venció ayer' : `Vencido hace ${-days} días` };
   if (days === 0) return { key: 'soon', days, text: 'Vence hoy' };
@@ -34,12 +40,97 @@ export function status(service, today) {
   return { key: 'ok', days, text: `Vence en ${days} días` };
 }
 
-export const amountDue = (s) => Number(s.bill?.amount || s.amount || 0);
+// El valor solo sale de la factura de ese mes: nunca de lo que se pagó antes.
+export const amountDue = (s) => Number(s.bill?.amount || 0);
 
-// Estado del servicio después de un pago que cubre el período pendiente.
-export function afterPayment(service) {
-  const nextDue = service.every ? addMonths(service.nextDue, service.every, service.dueDay) : null;
-  return { ...service, nextDue, bill: null };
+const monthOf = (iso) => (iso ? iso.slice(0, 7) : '');
+export const monthName = (month) => {
+  const text = fromISO(month + '-01').toLocaleDateString('es-CO', { month: 'long', year: 'numeric' });
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
+
+// Cada servicio guarda sus facturas por mes en `records`; cada pago indica su mes.
+// Convierte los datos de versiones anteriores sin perder nada.
+export function migrate(service, payments) {
+  const own = payments.filter((p) => p.serviceId === service.id).map((p) => ({ ...p, month: p.month || monthOf(p.period || p.date) }));
+  if (service.records) return { service, payments: own };
+  let records = [];
+  for (const p of own) {
+    if (p.bill) records = putRecord(records, { month: p.month, due: p.period, amount: p.bill.amount, files: p.bill.files });
+  }
+  if (service.bill && service.nextDue) {
+    records = putRecord(records, { month: monthOf(service.nextDue), due: service.nextDue, amount: service.bill.amount, files: service.bill.files });
+  }
+  // Versiones anteriores tomaban la fecha del comprobante como fecha límite: se descarta.
+  const fromReceipt = !records.length && service.keywords?.length && own.some((p) => p.period === p.date);
+  const dates = fromReceipt ? { from: null, dueDay: null } : { from: service.nextDue };
+  const since = monthOf(own.map((p) => p.month).sort()[0] || service.nextDue);
+  return { service: { ...service, records, since, ...dates }, payments: own.map(({ bill, ...p }) => p) };
+}
+
+// Agrega o completa la factura de un mes.
+export function putRecord(records, data) {
+  const old = records.find((r) => r.month === data.month);
+  const record = {
+    month: data.month,
+    due: data.due || old?.due || '',
+    amount: Number(data.amount || old?.amount || 0),
+    files: [...new Set([...(old?.files || []), ...(data.files || [])])],
+  };
+  return [...records.filter((r) => r.month !== data.month), record].sort((a, b) => a.month.localeCompare(b.month));
+}
+
+const paidMonths = (service, payments) => new Set(payments.filter((p) => p.serviceId === service.id && p.covers).map((p) => p.month));
+
+// Calcula lo que sigue pendiente a partir de las facturas y los pagos.
+// La fecha límite viene de la factura o del día límite del servicio, nunca de cuándo se pagó.
+export function recompute(service, payments) {
+  const paid = paidMonths(service, payments);
+  const usual = (month) => (month && service.dueDay ? addMonths(month + '-01', 0, service.dueDay) : null);
+  const sortKey = (r) => r.due || r.month + '-99';
+  const open = (service.records || []).filter((r) => !paid.has(r.month)).sort((a, b) => sortKey(a).localeCompare(sortKey(b)))[0];
+  if (open) {
+    const bill = open.amount || open.files.length ? { amount: open.amount, files: open.files } : null;
+    return { ...service, nextMonth: open.month, nextDue: open.due || usual(open.month), bill };
+  }
+  const from = service.from && !paid.has(monthOf(service.from)) ? service.from : null;
+  const last = [...paid].sort().at(-1);
+  let nextMonth = monthOf(from) || service.since || null;
+  if (last) {
+    const following = service.every ? monthOf(addMonths(last + '-01', service.every, 1)) : null;
+    nextMonth = following && monthOf(from) > following ? monthOf(from) : following;
+  }
+  const nextDue = nextMonth && monthOf(from) === nextMonth ? from : usual(nextMonth);
+  return { ...service, nextMonth, nextDue, bill: null };
+}
+
+// La carpeta del servicio: un renglón por mes, del más reciente al más antiguo.
+export function serviceMonths(service, payments) {
+  const own = payments.filter((p) => p.serviceId === service.id);
+  const months = new Set([...(service.records || []).map((r) => r.month), ...own.map((p) => p.month), ...(service.nextMonth ? [service.nextMonth] : [])]);
+  return [...months].sort().reverse().map((month) => {
+    const list = own.filter((p) => p.month === month).sort((a, b) => a.date.localeCompare(b.date));
+    return {
+      month,
+      record: (service.records || []).find((r) => r.month === month) || null,
+      payments: list,
+      paid: list.some((p) => p.covers),
+      total: list.reduce((t, p) => t + Number(p.amount || 0), 0),
+    };
+  });
+}
+
+// A qué mes corresponde un pago hecho en `date`: primero las facturas sin pagar.
+export function payMonth(service, payments, date) {
+  const paid = paidMonths(service, payments);
+  const month = monthOf(date);
+  const open = (service.records || []).filter((r) => !paid.has(r.month) && r.month <= month);
+  if (open.length) return (open.find((r) => r.month === month) || open[0]).month;
+  const next = service.nextDue;
+  // Pago anticipado del mes que está por vencer.
+  if (next && monthOf(next) >= month && date >= addDays(next, -40)) return service.nextMonth || monthOf(next);
+  if (paid.has(month) && service.nextMonth > month) return service.nextMonth;
+  return month;
 }
 
 // Avisos futuros: el período pendiente (incluida la mora) y los dos siguientes,
@@ -49,7 +140,7 @@ export function reminders(services, now, hour = 9, limit = 400) {
   for (const s of services) {
     if (!s.nextDue) continue;
     let due = s.nextDue;
-    const periods = s.every ? 3 : 1;
+    const periods = s.every && s.dueDay ? 3 : 1;
     for (let p = 0; p < periods; p++) {
       const before = s.remindDays ?? 3;
       const list = [];
@@ -60,7 +151,7 @@ export function reminders(services, now, hour = 9, limit = 400) {
         const at = fromISO(addDays(due, offset), hour);
         if (at > now) out.push({ at, title: `${s.name} ${phrase}`, body: `Fecha límite: ${showDate(due)}`, serviceId: s.id });
       }
-      if (s.every) due = addMonths(due, s.every, s.dueDay);
+      if (periods > 1) due = addMonths(due, s.every, s.dueDay);
     }
   }
   return out.sort((a, b) => a.at - b.at).slice(0, limit).map((r, i) => ({ ...r, id: i + 1 }));
@@ -69,10 +160,12 @@ export function reminders(services, now, hour = 9, limit = 400) {
 // Lo del mes: qué falta (incluye atrasados y lo que ya está por vencer), qué se pagó y qué viene después.
 export function monthBoard(services, payments, today) {
   const month = today.slice(0, 7);
-  const active = services.filter((s) => s.nextDue).sort((a, b) => a.nextDue.localeCompare(b.nextDue));
-  const isPending = (s) => s.nextDue.slice(0, 7) <= month || status(s, today).key !== 'ok';
+  const monthFor = (s) => s.nextMonth || s.nextDue.slice(0, 7);
+  const order = (s) => s.nextDue || monthFor(s) + '-99';
+  const active = services.filter((s) => s.nextMonth || s.nextDue).sort((a, b) => order(a).localeCompare(order(b)));
+  const isPending = (s) => monthFor(s) <= month || status(s, today).key !== 'ok';
   const paid = payments
-    .filter((p) => p.date.startsWith(month) || (p.covers && p.period?.startsWith(month)))
+    .filter((p) => p.date.startsWith(month) || (p.covers && p.month === month))
     .sort((a, b) => b.date.localeCompare(a.date));
   const pending = active.filter(isPending);
   return {

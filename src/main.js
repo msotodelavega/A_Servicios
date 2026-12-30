@@ -10,11 +10,25 @@ const FREQ = { 1: 'Mensual', 2: 'Bimestral', 3: 'Trimestral', 6: 'Semestral', 12
 const METHODS = ['Transferencia', 'PSE / en línea', 'Tarjeta', 'Efectivo', 'Débito automático', 'Otro'];
 
 let services = [], payments = [], hour = 9;
+let backTo = null; // pantalla a la que vuelve la ventana abierta
 let scanFor = null; // servicio desde el que se pidió leer una foto
 let tab = 'home', month = today().slice(0, 7);
 
+// Carga los datos, convierte los antiguos y recalcula lo pendiente de cada servicio.
 async function load() {
   [services, payments] = await Promise.all([db.all('services'), db.all('payments')]);
+  for (const [i, stored] of services.entries()) {
+    const { service, payments: own } = L.migrate(stored, payments);
+    for (const p of own) {
+      const old = payments.find((o) => o.id === p.id);
+      if (!old.month || old.bill) {
+        payments[payments.indexOf(old)] = p;
+        await db.put('payments', p);
+      }
+    }
+    services[i] = L.recompute(service, payments);
+    if (JSON.stringify(services[i]) !== JSON.stringify(stored)) await db.put('services', services[i]);
+  }
   hour = (await db.get('settings', 'hour'))?.value ?? 9;
 }
 
@@ -39,21 +53,20 @@ function card(s) {
       <span class="amount">${L.amountDue(s) ? L.money(L.amountDue(s)) : ''}</span>
       <small>${st.text}${s.nextDue ? ' · ' + L.showDate(s.nextDue) : ''}${s.bill ? ' · 🧾 factura' : ''}</small>
     </button>
-    ${s.nextDue ? `<button class="pay" data-act="pay" data-id="${s.id}">Pagar</button>` : ''}
+    ${s.nextMonth ? `<button class="pay" data-act="pay" data-id="${s.id}">Pagar</button>` : ''}
   </article>`;
 }
 
 function paidCard(p) {
-  return `<article class="card ok"><button class="main" data-act="payment" data-id="${p.id}">
+  return `<article class="card ok"><button class="main" data-act="month" data-id="${p.serviceId}|${p.month}">
     <strong>✅ ${esc(p.serviceName)}</strong><span class="amount">${L.money(p.amount)}</span>
-    <small>${p.covers ? 'Pagado' : 'Abono'} el ${L.showDate(p.date)}</small>
+    <small>${L.monthName(p.month)} · ${p.covers ? 'pagado' : 'abono'} el ${L.showDate(p.date)}</small>
   </button></article>`;
 }
 
 function home() {
   const b = L.monthBoard(services, payments, today());
   const name = L.fromISO(today()).toLocaleDateString('es-CO', { month: 'long', year: 'numeric' });
-  const done = services.filter((s) => !s.nextDue);
   const group = (title, list, draw) => (list.length ? `<h2>${title}</h2>${list.map(draw).join('')}` : '');
   return `<h1 class="month">${name}</h1>
     <section class="totals">
@@ -64,9 +77,14 @@ function home() {
     ${services.length && !b.pending.length ? '<p class="empty">🎉 No tienes pagos pendientes este mes.</p>' : ''}
     ${group('Pendiente', b.pending, card)}
     ${group('Pagado', b.paid, paidCard)}
-    ${group('Próximos meses', b.later, card)}
-    ${group('Terminados', done, card)}
     <label class="fab scan" for="scan">📷 Leer foto o factura</label>
+    <button class="fab" data-act="new">＋ Servicio</button>`;
+}
+
+// Cada servicio aparece una sola vez; al tocarlo se abre su carpeta.
+function list() {
+  const sorted = [...services].sort((a, b) => a.name.localeCompare(b.name));
+  return `${sorted.length ? sorted.map(card).join('') : '<p class="empty">Aún no hay servicios.</p>'}
     <button class="fab" data-act="new">＋ Servicio</button>`;
 }
 
@@ -93,13 +111,14 @@ function settings() {
 }
 
 function render() {
-  $('#view').innerHTML = { home, history, settings }[tab]();
+  $('#view').innerHTML = { home, list, history, settings }[tab]();
   document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
 }
 
 /* ---------- Ventanas ---------- */
 
-function sheet(title, html, onSubmit) {
+function sheet(title, html, onSubmit, back = null) {
+  backTo = back;
   const el = $('#sheet');
   el.innerHTML = `<form><header><button type="button" data-act="close" aria-label="Cerrar">✕</button><h1>${esc(title)}</h1></header>${html}
     ${onSubmit ? '<button type="submit" class="wide primary">Guardar</button>' : ''}</form>`;
@@ -111,10 +130,15 @@ function sheet(title, html, onSubmit) {
     const btn = $('[type=submit]', form);
     if (btn.disabled) return;
     btn.disabled = true;
-    try { await onSubmit(new FormData(form), form); close(); await changed(); } catch (e) { btn.disabled = false; fail(e); }
+    try { await onSubmit(new FormData(form), form); hide(); await changed(); back?.(); } catch (e) { btn.disabled = false; fail(e); }
   };
 }
-const close = () => { $('#sheet').hidden = true; };
+const hide = () => { $('#sheet').hidden = true; backTo = null; };
+function close() {
+  const back = backTo;
+  hide();
+  back?.();
+}
 
 const field = (label, name, value = '', attrs = '') =>
   `<label>${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
@@ -148,6 +172,8 @@ async function saveFiles(list) {
 }
 const getFiles = async (ids = []) => (await Promise.all(ids.map((id) => db.get('files', id)))).filter(Boolean);
 const removeFiles = (ids = []) => Promise.all(ids.map((id) => db.del('files', id)));
+const removable = (ids = []) =>
+  ids.map((id, i) => `<div class="file-row"><button type="button" data-act="file" data-id="${id}">📎 Ver archivo ${i + 1}</button><label class="check"><input type="checkbox" name="drop" value="${id}">Quitar</label></div>`).join('');
 const fileList = (ids = []) =>
   ids.map((id, i) => `<button type="button" class="wide" data-act="file" data-id="${id}">📎 Ver archivo ${i + 1}</button>`).join('');
 
@@ -155,57 +181,128 @@ function serviceForm(s = {}) {
   sheet(s.id ? 'Editar servicio' : 'Nuevo servicio', `
     ${s.id ? '' : '<label class="wide file" for="scan">📷 Crearlo desde una factura o comprobante</label>'}
     ${field('Nombre', 'name', s.name, 'required placeholder="Ej.: Energía"')}
-    ${field(s.id && !s.nextDue ? 'Nueva fecha límite' : 'Próxima fecha límite', 'nextDue', s.id ? s.nextDue : today(), `type="date" ${s.id && !s.nextDue ? '' : 'required'}`)}
+    ${field('Día límite de pago de cada mes (si lo sabes)', 'dueDay', s.dueDay || '', 'type="number" min="1" max="31" inputmode="numeric"')}
     <details><summary>Más opciones</summary>
     ${field('Empresa o número de cuenta', 'account', s.account)}
-    ${field('Valor aproximado', 'amount', s.amount || '', 'type="number" min="0" step="any" inputmode="decimal"')}
     <label>Se paga<select name="every">${options([1, 2, 3, 6, 12, 0].map((k) => [k, FREQ[k]]), s.every ?? 1)}</select></label>
     ${field('Avisarme con anticipación (días)', 'remindDays', s.remindDays ?? 3, 'type="number" min="0" max="30" required')}
     </details>`,
   async (d) => {
-    const nextDue = d.get('nextDue') || null;
-    const dueDay = !nextDue ? s.dueDay : nextDue === s.nextDue ? s.dueDay : L.fromISO(nextDue).getDate();
-    await db.put('services', { ...s, id: s.id || db.uid(), name: d.get('name').trim(), account: d.get('account').trim(),
-      amount: Number(d.get('amount')), nextDue, dueDay, every: Number(d.get('every')), remindDays: Number(d.get('remindDays')) });
-  });
+    const dueDay = Number(d.get('dueDay')) || null;
+    const changedDay = dueDay !== (s.dueDay || null);
+    const name = d.get('name').trim();
+    const id = s.id || db.uid();
+    for (const p of payments.filter((p) => p.serviceId === id)) await db.put('payments', { ...p, serviceName: name });
+    await db.put('services', { ...s, id, name, dueDay, records: s.records || [], from: changedDay ? null : s.from,
+      since: changedDay ? s.nextMonth || s.since || today().slice(0, 7) : s.since || today().slice(0, 7),
+      account: d.get('account').trim(), every: Number(d.get('every')), remindDays: Number(d.get('remindDays')) });
+  }, s.id ? () => servicePage(s.id) : null);
 }
 
-function billForm(s, incoming = []) {
+/* ---------- Carpeta del servicio ---------- */
+
+function servicePage(id) {
+  const s = svc(id);
+  if (!s) return;
+  const months = L.serviceMonths(s, payments);
+  const row = (m) => `<article class="card ${m.paid ? 'ok' : 'soon'}"><button type="button" class="main" data-act="month" data-id="${id}|${m.month}">
+      <strong>${L.monthName(m.month)}</strong><span class="amount">${m.paid ? L.money(m.total) : m.record?.amount ? L.money(m.record.amount) : ''}</span>
+      <small>${m.paid ? `✅ Pagado el ${L.showDate(m.payments.at(-1).date)}` : `⏳ Pendiente${m.record?.due ? ` · vence ${L.showDate(m.record.due)}` : m.record ? '' : ' · falta la factura'}${m.total ? ` · abonado ${L.money(m.total)}` : ''}`}${m.record?.files.length || m.payments.some((p) => p.files.length) ? ' · 📎' : ''}</small>
+    </button></article>`;
+  sheet(s.name, `
+    <p>${s.account ? esc(s.account) + '<br>' : ''}${s.dueDay ? `Fecha límite: día ${s.dueDay} de cada mes<br>` : ''}<b>${L.status(s, today()).text}</b>${s.nextDue ? ` · ${L.showDate(s.nextDue)}` : ''} · ${FREQ[s.every]}</p>
+    ${s.nextMonth ? `<button type="button" class="wide primary" data-act="pay" data-id="${id}">Pagar</button>` : ''}
+    <label class="wide file" for="scan" data-id="${id}" data-mode="bill">📷 Cargar factura (lee los datos)</label>
+    <label class="wide file" for="scan" data-id="${id}" data-mode="pay">📷 Cargar comprobante de pago</label>
+    <h2>Meses</h2>
+    ${months.length ? months.map(row).join('') : '<p>Aún no hay registros.</p>'}
+    <button type="button" class="wide" data-act="addMonth" data-id="${id}">＋ Agregar un mes a mano</button>
+    <h2>Servicio</h2>
+    <button type="button" class="wide" data-act="edit" data-id="${id}">Editar datos del servicio</button>
+    ${services.length > 1 ? `<button type="button" class="wide" data-act="merge" data-id="${id}">Unir con otro servicio repetido</button>` : ''}
+    <button type="button" class="wide danger" data-act="removeService" data-id="${id}">Eliminar servicio</button>`);
+}
+
+// Todo lo de un mes: la factura y sus pagos, editable.
+function monthPage(key, back) {
+  const [id, m] = key.split('|');
+  const s = svc(id);
+  if (!s) return;
+  const data = L.serviceMonths(s, payments).find((x) => x.month === m);
+  if (!data) return servicePage(id);
+  const r = data.record;
+  sheet(`${s.name} · ${L.monthName(m)}`, `
+    <p><b>${data.paid ? '✅ Pagado' : '⏳ Pendiente'}</b></p>
+    <h2>Factura</h2>
+    ${field('Valor de la factura', 'amount', r?.amount || '', 'type="number" min="0" step="any" inputmode="decimal"')}
+    ${field('Fecha límite de pago', 'due', r?.due || '', 'type="date"')}
+    ${removable(r?.files)}
+    ${attach('Agregar foto o PDF de la factura')}
+    <button type="submit" class="wide primary">Guardar cambios</button>
+    <h2>Pagos</h2>
+    ${data.payments.map((p) => `<button type="button" class="wide" data-act="payment" data-id="${p.id}">${L.showDate(p.date)} · ${L.money(p.amount)}${p.covers ? '' : ' (abono)'}${p.files.length ? ' · 📎' : ''}</button>`).join('')}
+    <button type="button" class="wide" data-act="addPayment" data-id="${key}">＋ Agregar pago de este mes</button>
+    <button type="button" class="wide danger" data-act="removeMonth" data-id="${key}">Borrar este mes</button>`, null, back || (() => servicePage(id)));
+  const form = $('#sheet form');
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      const d = new FormData(form);
+      const drop = d.getAll('drop');
+      const files = [...(r?.files || []).filter((f) => !drop.includes(f)), ...(await saveFiles(d.getAll('files')))];
+      const record = { month: m, due: d.get('due'), amount: Number(d.get('amount')), files };
+      const others = (s.records || []).filter((x) => x.month !== m);
+      const records = record.due || record.amount || files.length ? [...others, record] : others;
+      await removeFiles(drop);
+      await db.put('services', { ...s, records });
+      await changed();
+      monthPage(key, back);
+    } catch (e) { fail(e); }
+  };
+}
+
+function billForm(s, incoming = [], values = {}) {
   sheet(`Factura · ${s.name}`, `
-    ${field('Valor de la factura', 'amount', s.bill?.amount ?? '', 'type="number" min="0" step="any" inputmode="decimal"')}
-    ${field('Fecha límite', 'nextDue', s.nextDue || today(), 'type="date" required')}
+    ${field('Valor de la factura', 'amount', values.amount || '', 'type="number" min="0" step="any" inputmode="decimal"')}
+    ${field('Fecha límite de pago', 'due', values.due || s.nextDue || '', 'type="date" required')}
     ${incoming.length ? `<p>📎 Se adjuntarán ${incoming.length} archivo(s) recibido(s).</p>` : ''}
     ${attach('Foto o PDF de la factura')}`,
   async (d) => {
-    const files = [...(s.bill?.files || []), ...(await saveFiles([...incoming, ...d.getAll('files')]))];
-    const nextDue = d.get('nextDue');
-    await db.put('services', { ...s, nextDue, dueDay: s.dueDay || L.fromISO(nextDue).getDate(), bill: { amount: Number(d.get('amount')), files } });
-  });
+    const files = await saveFiles([...incoming, ...d.getAll('files')]);
+    const due = d.get('due');
+    const records = L.putRecord(s.records || [], { month: due.slice(0, 7), due, amount: Number(d.get('amount')), files });
+    await db.put('services', { ...s, records, dueDay: s.dueDay || L.fromISO(due).getDate() });
+  }, () => servicePage(s.id));
 }
 
-function paymentForm(s, p, incoming = []) {
+function paymentForm(s, p, incoming = [], month = null) {
   const editing = !!p;
-  p ||= { date: today(), amount: L.amountDue(s) || '', method: METHODS[0], files: [] };
-  sheet(editing ? `Editar pago · ${p.serviceName}` : `Registrar pago · ${s.name}`, `
+  p ||= { date: today(), amount: (month ? s.records?.find((r) => r.month === month)?.amount : L.amountDue(s)) || '', method: METHODS[0], files: [], covers: true };
+  const chosenMonth = p.month || month || L.payMonth(s, payments, today());
+  const back = () => (editing || month ? monthPage(`${s.id}|${chosenMonth}`) : servicePage(s.id));
+  sheet(editing ? `Editar pago · ${s.name}` : `Registrar pago · ${s.name}`, `
     ${field('Valor pagado', 'amount', p.amount, 'type="number" min="0" step="any" inputmode="decimal" required')}
+    ${field('Mes que corresponde', 'month', chosenMonth, 'type="month" required')}
+    ${removable(editing ? p.files : [])}
     ${attach('Foto o PDF del comprobante (opcional)')}
-    <details><summary>Más detalles</summary>
+    ${incoming.length ? `<p>📎 Se adjuntarán ${incoming.length} archivo(s) recibido(s).</p>` : ''}
+    <details ${editing ? 'open' : ''}><summary>Más detalles</summary>
     ${field('Fecha de pago', 'date', p.date, 'type="date" required')}
     <label>Medio de pago<select name="method">${options(METHODS.map((m) => [m, m]), p.method)}</select></label>
     ${field('Número de comprobante', 'ref', p.ref)}
     <label>Nota<textarea name="note" rows="2">${esc(p.note)}</textarea></label>
-    ${incoming.length ? `<p>📎 Se adjuntarán ${incoming.length} archivo(s) recibido(s).</p>` : ''}
-    ${!editing && s.nextDue ? `<label class="check"><input type="checkbox" name="covers" checked> Queda pagado el período que vence el ${L.showDate(s.nextDue)} (desmarca si es un abono)</label>` : ''}
+    ${editing && services.length > 1 ? `<label>Servicio<select name="service">${options(services.map((x) => [x.id, x.name]), s.id)}</select></label>` : ''}
+    <label class="check"><input type="checkbox" name="covers" ${p.covers ? 'checked' : ''}> Este pago deja el mes al día (desmarca si es un abono)</label>
     </details>`,
   async (d) => {
-    const files = [...p.files, ...(await saveFiles([...incoming, ...d.getAll('files')]))];
-    const data = { amount: Number(d.get('amount')), date: d.get('date'), method: d.get('method'), ref: d.get('ref').trim(), note: d.get('note').trim(), files };
-    if (editing) return db.put('payments', { ...p, ...data });
-    const covers = d.has('covers');
-    await db.put('payments', { ...data, id: db.uid(), created: Date.now(), serviceId: s.id, serviceName: s.name,
-      period: s.nextDue, covers, bill: covers ? s.bill : null });
-    if (covers) await db.put('services', L.afterPayment(s));
-  });
+    const drop = d.getAll('drop');
+    const files = [...p.files.filter((f) => !drop.includes(f)), ...(await saveFiles([...incoming, ...d.getAll('files')]))];
+    const target = svc(d.get('service')) || s;
+    await db.put('payments', { ...p, id: p.id || db.uid(), created: p.created || Date.now(), serviceId: target.id, serviceName: target.name,
+      month: d.get('month'), covers: d.has('covers'), amount: Number(d.get('amount')), date: d.get('date'), method: d.get('method'),
+      ref: (d.get('ref') || '').trim(), note: (d.get('note') || '').trim(), files });
+    await removeFiles(drop);
+  }, back);
 }
 
 function payChoice(s) {
@@ -216,28 +313,30 @@ function payChoice(s) {
     <button type="button" class="wide" data-act="manualPay" data-id="${s.id}">Escribir los datos</button>`);
 }
 
-function detail(s) {
-  const past = payments.filter((p) => p.serviceId === s.id).sort((a, b) => b.date.localeCompare(a.date));
-  sheet(s.name, `
-    <p>${esc(s.account)}</p>
-    <p><b>${L.status(s, today()).text}</b>${s.nextDue ? ` · ${L.showDate(s.nextDue)}` : ''} · ${FREQ[s.every]}</p>
-    ${s.nextDue ? `<button type="button" class="wide primary" data-act="pay" data-id="${s.id}">Registrar pago</button>` : ''}
-    <label class="wide file" for="scan" data-id="${s.id}" data-mode="bill">📷 ${s.bill ? 'Actualizar' : 'Agregar'} factura (lee los datos)</label>
-    ${fileList(s.bill?.files)}
-    <button type="button" class="wide" data-act="edit" data-id="${s.id}">Editar servicio</button>
-    <button type="button" class="wide danger" data-act="removeService" data-id="${s.id}">Eliminar servicio</button>
-    ${past.length ? '<h2>Pagos anteriores</h2>' : ''}
-    ${past.map((p) => `<button type="button" class="wide" data-act="payment" data-id="${p.id}">${L.showDate(p.date)} · ${L.money(p.amount)}</button>`).join('')}`);
-}
-
-function paymentView(p, notice = '') {
+function paymentView(p, notice = '', back = null) {
   sheet(p.serviceName, `
     ${notice ? `<p><b>${esc(notice)}</b></p><p>Revisa que los datos estén bien.</p>` : ''}
-    <pre>${esc(L.paymentText(p))}</pre>
+    <pre>${esc(L.paymentText(p))}\nMes: ${L.monthName(p.month)}</pre>
     ${fileList(p.files)}
     <button type="button" class="wide primary" data-act="sharePayment" data-id="${p.id}">Compartir (WhatsApp, correo…)</button>
     <button type="button" class="wide" data-act="editPayment" data-id="${p.id}">Editar o adjuntar comprobante</button>
-    <button type="button" class="wide danger" data-act="removePayment" data-id="${p.id}">Eliminar pago</button>`);
+    <button type="button" class="wide danger" data-act="removePayment" data-id="${p.id}">Eliminar pago</button>`, null, back || (() => servicePage(p.serviceId)));
+}
+
+// Junta dos servicios que son el mismo.
+function mergeForm(s) {
+  sheet(`Unir con ${s.name}`, `
+    <p>Los meses, pagos y archivos del servicio que elijas pasan a <b>${esc(s.name)}</b>, y ese otro servicio se elimina.</p>
+    <label>Servicio repetido<select name="other">${options(services.filter((x) => x.id !== s.id).map((x) => [x.id, x.name]))}</select></label>`,
+  async (d) => {
+    const other = svc(d.get('other'));
+    if (!confirm(`¿Pasar todo de «${other.name}» a «${s.name}»?`)) return;
+    let records = s.records || [];
+    for (const r of other.records || []) records = L.putRecord(records, r);
+    for (const p of payments.filter((p) => p.serviceId === other.id)) await db.put('payments', { ...p, serviceId: s.id, serviceName: s.name });
+    await db.put('services', { ...s, records, account: s.account || other.account, keywords: [...new Set([...(s.keywords || []), ...(other.keywords || [])])] });
+    await db.del('services', other.id);
+  }, () => servicePage(s.id));
 }
 
 async function fileView(id) {
@@ -287,22 +386,24 @@ async function savePayment(s, doc, files, confirmed = false) {
     paymentView(twin);
     return alert('Este recibo ya estaba registrado. No se guardó otra vez.');
   }
-  // Un valor menor que la factura registrada se toma como abono.
-  const covers = !!s.nextDue && !(s.bill?.amount && doc.amount < s.bill.amount);
-  const p = { id: db.uid(), created: Date.now(), serviceId: s.id, serviceName: s.name, period: s.nextDue, covers, bill: covers ? s.bill : null,
+  const month = L.payMonth(s, payments, date);
+  // Un valor menor que la factura de ese mes se toma como abono.
+  const billed = s.records?.find((r) => r.month === month)?.amount;
+  const covers = !(billed && doc.amount < billed);
+  const p = { id: db.uid(), created: Date.now(), serviceId: s.id, serviceName: s.name, month, covers,
     amount: doc.amount, date, method: doc.method, ref: doc.ref, note: '', files: await saveFiles(files) };
   await db.put('payments', p);
-  if (covers) await db.put('services', L.afterPayment(s));
   await changed();
-  const state = !covers ? 'Quedó como abono.' : svc(s.id).nextDue ? `Próximo vencimiento: ${L.showDate(svc(s.id).nextDue)}.` : 'Servicio pagado.';
+  const state = !covers ? `Quedó como abono de ${L.monthName(month)}.` : `Quedó pagado ${L.monthName(month)}.`;
   paymentView(pay(p.id), `✅ Guardado automáticamente en ${s.name}. ${state}${doc.date || confirmed ? '' : ' No encontré la fecha: puse la de hoy.'}`);
 }
 
 async function saveBill(s, doc, files) {
   const ids = await saveFiles(files);
-  await db.put('services', { ...s, nextDue: doc.dueDate, dueDay: s.dueDay || L.fromISO(doc.dueDate).getDate(), bill: { amount: doc.amount, files: [...(s.bill?.files || []), ...ids] } });
+  const records = L.putRecord(s.records || [], { month: doc.dueDate.slice(0, 7), due: doc.dueDate, amount: doc.amount, files: ids });
+  await db.put('services', { ...s, records, dueDay: s.dueDay || L.fromISO(doc.dueDate).getDate() });
   await changed();
-  detail(svc(s.id));
+  servicePage(s.id);
   alert(`Factura guardada en ${s.name}: ${L.money(doc.amount)}, vence el ${L.showDate(doc.dueDate)}.`);
 }
 
@@ -338,7 +439,8 @@ async function remember(s, doc) {
 }
 async function createFromDoc(name, doc, files) {
   const nextDue = doc.dueDate || doc.date || today();
-  const s = learn({ id: db.uid(), name, account: '', amount: doc.amount, nextDue, dueDay: L.fromISO(nextDue).getDate(), every: 1, remindDays: 3 }, doc);
+  const s = learn({ id: db.uid(), name, account: '', records: [], since: nextDue.slice(0, 7), from: doc.dueDate || null,
+    dueDay: doc.dueDate ? L.fromISO(doc.dueDate).getDate() : null, every: 1, remindDays: 3 }, doc);
   await db.put('services', s);
   await changed();
   await resolve(svc(s.id), doc, files);
@@ -348,15 +450,15 @@ async function resolve(s, doc, files) {
   const isBill = doc.kind === 'bill';
   if (doc.amount && !isBill) return savePayment(s, doc, files);
   if (doc.amount && doc.dueDate) return saveBill(s, doc, files);
-  close();
-  if (isBill) return billForm({ ...s, nextDue: doc.dueDate || s.nextDue, bill: { ...s.bill, amount: doc.amount || '' } }, files);
+  hide();
+  if (isBill) return billForm(s, files, { amount: doc.amount, due: doc.dueDate });
   paymentForm(s, null, files);
 }
 
 function newFromDoc(doc, files) {
   sheet('Servicio nuevo', `
     ${field('Nombre', 'name', suggestName(doc), 'required placeholder="Ej.: Energía"')}
-    ${doc.amount ? '' : field('Valor', 'amount', '', 'type="number" min="1" step="any" inputmode="decimal" required')}
+    ${doc.amount ? '' : field('Valor de este recibo', 'amount', '', 'type="number" min="1" step="any" inputmode="decimal" required')}
     <button type="submit" class="wide primary">Guardar</button>`);
   const form = $('#sheet form');
   form.onsubmit = async (ev) => {
@@ -396,7 +498,28 @@ const pay = (id) => payments.find((p) => p.id === id);
 
 const actions = {
   new: () => serviceForm(),
-  detail: (id) => detail(svc(id)),
+  detail: (id) => servicePage(id),
+  month: (key) => monthPage(key, tab === 'home' && $('#sheet').hidden ? () => {} : null),
+  addMonth: (id) => billForm(svc(id)),
+  addPayment: (key) => {
+    const [id, m] = key.split('|');
+    paymentForm(svc(id), null, [], m);
+  },
+  merge: (id) => mergeForm(svc(id)),
+  removeMonth: async (key) => {
+    const [id, m] = key.split('|');
+    const s = svc(id);
+    if (!confirm(`¿Borrar ${L.monthName(m)} de ${s.name}, con su factura, pagos y archivos?`)) return;
+    const gone = payments.filter((p) => p.serviceId === id && p.month === m);
+    for (const p of gone) await db.del('payments', p.id);
+    await removeFiles([...(s.records?.find((r) => r.month === m)?.files || []), ...gone.flatMap((p) => p.files)]);
+    // Si era el mes pendiente, se deja de cobrar.
+    const from = s.from?.startsWith(m) ? null : s.from;
+    await db.put('services', { ...s, from, records: (s.records || []).filter((r) => r.month !== m) });
+    hide();
+    await changed();
+    servicePage(id);
+  },
   edit: (id) => serviceForm(svc(id)),
   pay: (id) => payChoice(svc(id)),
   manualPay: (id) => paymentForm(svc(id)),
@@ -407,7 +530,12 @@ const actions = {
     return savePayment(s, { amount: L.amountDue(s), date: today(), method: 'Otro', ref: '' }, [], true);
   },
   payment: (id) => paymentView(pay(id)),
-  editPayment: (id) => paymentForm(svc(pay(id).serviceId), pay(id)),
+  editPayment: (id) => {
+    const p = pay(id);
+    const s = svc(p.serviceId);
+    if (!s) return alert('El servicio de este pago fue eliminado.');
+    paymentForm(s, p);
+  },
   file: fileView,
   close,
   closeViewer,
@@ -424,22 +552,19 @@ const actions = {
   },
   removeService: async (id) => {
     if (!confirm(`¿Eliminar ${svc(id).name}? Los pagos registrados se conservan en el historial.`)) return;
-    await removeFiles(svc(id).bill?.files);
+    await removeFiles((svc(id).records || []).flatMap((r) => r.files));
     await db.del('services', id);
-    close();
+    hide();
     await changed();
   },
   removePayment: async (id) => {
     const p = pay(id);
     if (!confirm('¿Eliminar este pago y sus archivos?')) return;
-    const s = svc(p.serviceId);
-    // Si fue el último período pagado, el servicio vuelve a quedar pendiente.
-    const reopen = p.covers && s && !payments.some((o) => o.serviceId === s.id && o.covers && o.created > p.created);
-    if (reopen) await db.put('services', { ...s, nextDue: p.period, bill: p.bill });
-    await removeFiles([...p.files, ...(reopen ? [] : p.bill?.files || [])]);
+    await removeFiles(p.files);
     await db.del('payments', id);
-    close();
+    hide();
     await changed();
+    servicePage(p.serviceId);
   },
 };
 

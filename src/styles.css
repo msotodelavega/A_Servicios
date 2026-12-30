@@ -32,6 +32,9 @@ summary { padding:10px 0; color:var(--brand); cursor:pointer; }
 label.wide { font-size:16px; border:1px dashed var(--line); border-radius:10px; padding:12px; cursor:pointer; color:var(--ink); }
 label.primary { background:var(--brand); border:0; color:#fff; font-weight:600; }
 .big small { display:block; font-weight:400; font-size:13px; opacity:.8; }
+.file-row { display:flex; gap:12px; align-items:center; margin:8px 0; }
+.file-row button { flex:1; } .file-row label { margin:0; }
+#sheet .card { background:var(--card); }
 .danger { color:var(--late); }
 label { display:block; margin:12px 0; font-size:14px; color:var(--muted); }
 label input:not([type=checkbox]), label select, label textarea { display:block; width:100%; margin-top:4px; padding:11px; font-size:16px; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:10px; }
